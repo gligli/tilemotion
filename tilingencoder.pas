@@ -17,7 +17,6 @@ type
   TKeyFrameReason = (kfrNone, kfrManual, kfrLength, kfrDecorrelation, kfrEuclidean);
   TRenderPage = (rpNone, rpInput, rpOutput, rpTiles);
   TPsyVisMode = (pvsDCT, pvsWeightedDCT, pvsWavelets_Legacy, pvsSpeDCT, pvsWeightedSpeDCT, pvsPSNRHVS);
-  TBlendingMode = (bmNone, bmWeight, bmAlphaWeight);
 
 const
   cEncoderStepLen: array[TEncoderStep] of Integer = ({esAll} -1, {esLoad} 5, {esPredict} 1, {esReduce} 3, {esPreparePalettes} 2, {esDither} 2, {esReindex1} 3, {esReconstruct} 2, {esReindex2} 3, {esSave} 1);
@@ -343,11 +342,8 @@ type
     function GetUnpredictedTileCount: Integer;
     procedure ResetTileMap(AKeepMirrors: Boolean);
 
-    function PowellBlending(const x: TVector; data: Pointer): TScalar;
     procedure GetPredictExtents(ARadius, ADY, ADX: Integer; out oxmn, oxmx, oymn, oymx: Integer);
 
-    procedure PredictTileBlending(AUnipolar: Boolean; ABackBufferOffset, ADY, ADX: Integer; ATMI: PTileMapItem;
-      const ADCT: TDCT; AFrameBuffer: TFrameBuffer);
     procedure PredictTileMotion(ARadius, ABackBufferOffset, ADY, ADX: Integer; ATMI: PTileMapItem; const ADCT: TDCT;
       const ADCTs: TDCTDynArray; const APenaltyLUT: TCardinalDynArray);
     procedure PredictTileIntra(ADY, ADX: Integer; ATMI: PTileMapItem; const ADCT: TDCT; const ADCTs: TDCTDynArray);
@@ -438,7 +434,6 @@ type
     FPaletteCountSetting: Integer;
     FMotionPredictRadius: Integer;
     FMotionPredictMaxBufferedFrames: Integer;
-    FMotionPredictBlendingMode: TBlendingMode;
     FDitheringMode: TPsyVisMode;
     FDitheringUseThomasKnoll: Boolean;
     FDitheringYliluoma2MixedColors: Integer;
@@ -626,7 +621,6 @@ type
     property PaletteCountSetting: Integer read FPaletteCountSetting write SetPaletteCountSetting;
     property MotionPredictRadius: Integer read FMotionPredictRadius write SetMotionPredictRadius;
     property MotionPredictMaxBufferedFrames: Integer read FMotionPredictMaxBufferedFrames write SetMotionPredictMaxBufferedFrames;
-    property MotionPredictBlendingMode: TBlendingMode read FMotionPredictBlendingMode write FMotionPredictBlendingMode;
     property DitheringMode: TPsyVisMode read FDitheringMode write FDitheringMode;
     property DitheringUseThomasKnoll: Boolean read FDitheringUseThomasKnoll write FDitheringUseThomasKnoll;
     property DitheringYliluoma2MixedColors: Integer read FDitheringYliluoma2MixedColors write SetDitheringYliluoma2MixedColors;
@@ -1897,121 +1891,6 @@ begin
   AMTPool.DoLocalProc(@DoDCTs, 0, Encoder.FScreenHeight - cTileWidth);
 end;
 
-type
-  TPowellBlendData = record
-    DX, DY: Integer;
-    FrameM1, FrameM2: TIntegerDynArray2;
-    RefDCT: TDCT;
-  end;
-
-  PPowellBlendData = ^TPowellBlendData;
-
-function TFrame.PowellBlending(const x: TVector; data: Pointer): TScalar;
-var
-  pbData: PPowellBlendData absolute data;
-  dx, dy, ty, tx, alpha, weight: Integer;
-  r, g, b: Byte;
-  BlendCpnPixels: TCpnPixels;
-  BlendDCT: TDCT;
-begin
-  Assert((Length(x) = 2) = Assigned(pbData^.FrameM2));
-
-  dx := pbData^.DX;
-  dy := pbData^.DY;
-
-  Result := 0.0;
-
-  if Assigned(pbData^.FrameM2) then
-  begin
-    alpha := EnsureRange(Round(x[0]), 0, CGTMBlendAlphaMax);
-    weight := EnsureRange(Round(x[1]), CGTMBlendWeightMin, CGTMBlendWeightMax);
-
-    for ty := 0 to (cTileWidth - 1) do
-    begin
-      for tx := 0 to (cTileWidth - 1) do
-      begin
-        BlendRGB(pbData^.FrameM1[dy, dx], pbData^.FrameM2[dy, dx], alpha, weight, CGTMBlendAlphaShift, CGTMBlendWeightBaseShift, r, g, b);
-
-        RGBToYUV(r, g, b, BlendCpnPixels[0, ty, tx], BlendCpnPixels[1, ty, tx], BlendCpnPixels[2, ty, tx], cDCTScale);
-
-        Inc(dx);
-      end;
-      Dec(dx, cTileWidth);
-      Inc(dy);
-    end;
-  end
-  else
-  begin
-    alpha := 0;
-    weight := EnsureRange(Round(x[0]), CGTMBlendWeightMin, CGTMBlendWeightMax);
-
-    for ty := 0 to (cTileWidth - 1) do
-    begin
-      for tx := 0 to (cTileWidth - 1) do
-      begin
-        BlendRGB(pbData^.FrameM1[dy, dx], 0, alpha, weight, CGTMBlendAlphaShift, CGTMBlendWeightBaseShift, r, g, b);
-
-        RGBToYUV(r, g, b, BlendCpnPixels[0, ty, tx], BlendCpnPixels[1, ty, tx], BlendCpnPixels[2, ty, tx], cDCTScale);
-
-        Inc(dx);
-      end;
-      Dec(dx, cTileWidth);
-      Inc(dy);
-    end;
-  end;
-
-  Encoder.ComputeCpnPixelsPsyVisFeatures(BlendCpnPixels, pvsPSNRHVS, cColorCpns, @BlendDCT[0]);
-  Result := CompareEuclideanDCTPtr_asm(@pbData^.RefDCT[0], @BlendDCT[0]);
-end;
-
-procedure TFrame.PredictTileBlending(AUnipolar: Boolean; ABackBufferOffset, ADY, ADX: Integer; ATMI: PTileMapItem; const ADCT: TDCT; AFrameBuffer: TFrameBuffer);
-var
-  bestAlpha, bestWeight: Integer;
-  bestErr: Cardinal;
-  pbData: TPowellBlendData;
-  X: TVector;
-begin
-  pbData.DX := ADX;
-  pbData.DY := ADY;
-  pbData.RefDCT := ADCT;
-  pbData.FrameM1 := AFrameBuffer.GetBuffer(-ABackBufferOffset);
-
-  if AUnipolar then
-  begin
-    Assert(InRange(ABackBufferOffset, 1, Encoder.MotionPredictMaxBufferedFrames));
-
-    pbData.FrameM2 := nil;
-
-    X := [0.0];
-    bestErr := Round(NelderMeadMinimize(@PowellBlending, X, [-CGTMBlendWeightMin], 0.5, @pbData));
-    bestAlpha := 0;
-    bestWeight := EnsureRange(Round(x[0]), CGTMBlendWeightMin, CGTMBlendWeightMax);
-  end
-  else
-  begin
-    Assert(InRange(ABackBufferOffset, 1, Encoder.MotionPredictMaxBufferedFrames - 1));
-
-    pbData.FrameM2 := AFrameBuffer.GetBuffer(-ABackBufferOffset - 1);
-
-    X := [(CGTMBlendAlphaMax + 1) * 0.25, 0.0];
-    bestErr := Round(NelderMeadMinimize(@PowellBlending, X, [(CGTMBlendAlphaMax + 1) * 0.25, -CGTMBlendWeightMin], 0.5, @pbData));
-    bestAlpha := EnsureRange(Round(x[0]), 0, CGTMBlendAlphaMax);
-    bestWeight := EnsureRange(Round(x[1]), CGTMBlendWeightMin, CGTMBlendWeightMax);
-  end;
-
-  if bestErr < ATMI^.Error then
-  begin
-    ATMI^.IsPredicted := True;
-    ATMI^.IsBlended := True;
-    ATMI^.TileIdx := -1;
-    ATMI^.PalIdx := -1;
-    ATMI^.Error := bestErr;
-    ATMI^.Attrs.Alpha := bestAlpha;
-    ATMI^.Attrs.Weight := bestWeight;
-    ATMI^.Attrs.BlendBackBufferOffset := ABackBufferOffset;
-  end;
-end;
-
 procedure TFrame.PredictTileMotion(ARadius, ABackBufferOffset, ADY, ADX: Integer; ATMI: PTileMapItem; const ADCT: TDCT;
   const ADCTs: TDCTDynArray; const APenaltyLUT: TCardinalDynArray);
 var
@@ -2138,18 +2017,6 @@ var
     end
     else
     begin
-      if Encoder.MotionPredictBlendingMode = bmAlphaWeight then
-      begin
-        if ABackBufferOffset >= 2 then
-          PredictTileBlending(False, ABackBufferOffset - 1, dy, dx, TMI, CurDCT, AFrameBuffer)
-        else if (ABackBufferOffset = 1) and (Index = PKeyFrame.StartFrame + 1) then
-          PredictTileBlending(True, ABackBufferOffset, dy, dx, TMI, CurDCT, AFrameBuffer);
-      end
-      else if Encoder.MotionPredictBlendingMode = bmWeight then
-      begin
-        PredictTileBlending(True, ABackBufferOffset, dy, dx, TMI, CurDCT, AFrameBuffer);
-      end;
-
       PredictTileMotion(ARadius, ABackBufferOffset, dy, dx, TMI, CurDCT, ADCTBuffer.GetBuffer(-ABackBufferOffset), PenaltyLUT);
     end;
   end;
@@ -4594,7 +4461,6 @@ begin
 
     ini.WriteInteger('MotionPredict', 'MotionPredictRadius', MotionPredictRadius);
     ini.WriteInteger('MotionPredict', 'MotionPredictMaxBufferedFrames', MotionPredictMaxBufferedFrames);
-    ini.WriteInteger('MotionPredict', 'MotionPredictBlendingMode', Ord(MotionPredictBlendingMode));
 
     ini.WriteFloat('GlobalTiling', 'GlobalTilingQualityBasedTileCount', GlobalTilingQualityBasedTileCount);
     ini.WriteInteger('GlobalTiling', 'GlobalTilingTileCount', GlobalTilingTileCount);
@@ -4632,7 +4498,6 @@ begin
 
     MotionPredictRadius := ini.ReadInteger('MotionPredict', 'MotionPredictRadius', MotionPredictRadius);
     MotionPredictMaxBufferedFrames := ini.ReadInteger('MotionPredict', 'MotionPredictMaxBufferedFrames', MotionPredictMaxBufferedFrames);
-    MotionPredictBlendingMode := TBlendingMode(EnsureRange(ini.ReadInteger('MotionPredict', 'MotionPredictBlendingMode', Ord(MotionPredictBlendingMode)), Ord(Low(TBlendingMode)), Ord(High(TBlendingMode))));
 
     GlobalTilingQualityBasedTileCount := ini.ReadFloat('GlobalTiling', 'GlobalTilingQualityBasedTileCount', GlobalTilingQualityBasedTileCount);
     GlobalTilingTileCount := ini.ReadInteger('GlobalTiling', 'GlobalTilingTileCount', GlobalTilingTileCount); // after GlobalTilingQualityBasedTileCount because has priority
@@ -4678,7 +4543,6 @@ begin
 
   MotionPredictRadius := 16;
   MotionPredictMaxBufferedFrames := 1;
-  MotionPredictBlendingMode := bmNone;
 
   GlobalTilingQualityBasedTileCount := 2.0;
   GlobalTilingTileCount := 0; // after GlobalTilingQualityBasedTileCount because has priority

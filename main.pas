@@ -17,7 +17,6 @@ type
     btnInput: TButton;
     btnRunAll: TButton;
     btnPM: TButton;
-    cbxBlendingMode: TComboBox;
     cbxDitheringMode: TComboBox;
     cbxMPMBF: TComboBox;
     cbxMPRadius: TComboBox;
@@ -53,7 +52,6 @@ type
     Label15: TLabel;
     Label17: TLabel;
     Label18: TLabel;
-    Label19: TLabel;
     Label20: TLabel;
     Label22: TLabel;
     Label4: TLabel;
@@ -763,7 +761,6 @@ begin
 
     FTilingEncoder.MotionPredictRadius := StrToIntDef(cbxMPRadius.Text, 0);
     FTilingEncoder.MotionPredictMaxBufferedFrames := StrToIntDef(cbxMPMBF.Text, 0);
-    FTilingEncoder.MotionPredictBlendingMode := TBlendingMode(cbxBlendingMode.ItemIndex);
 
     FTilingEncoder.GlobalTilingQualityBasedTileCount := seQ.Value;
     FTilingEncoder.GlobalTilingTileCount := seTC.Value;
@@ -853,7 +850,6 @@ begin
 
    cbxMPRadius.Text := IntToStr(FTilingEncoder.MotionPredictRadius);
    cbxMPMBF.Text := IntToStr(FTilingEncoder.MotionPredictMaxBufferedFrames);
-   cbxBlendingMode.ItemIndex := Ord(FTilingEncoder.MotionPredictBlendingMode);
 
    seQ.Value := FTilingEncoder.GlobalTilingQualityBasedTileCount;
    seTC.Value := FTilingEncoder.GlobalTilingTileCount;

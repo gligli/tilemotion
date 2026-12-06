@@ -406,7 +406,7 @@ object MainForm: TMainForm
             '8'
             '16'
           )
-          TabOrder = 6
+          TabOrder = 5
           OnChange = UpdateGUI
         end
         object chkUseTK: TCheckBox
@@ -417,7 +417,7 @@ object MainForm: TMainForm
           Alignment = taLeftJustify
           AutoSize = False
           Caption = 'Use Thomas Knoll dithering (not Yliluoma 2)'
-          TabOrder = 5
+          TabOrder = 4
           OnChange = UpdateGUI
         end
         object Label11: TLabel
@@ -444,7 +444,7 @@ object MainForm: TMainForm
           Increment = 0.1
           MaxValue = 10
           MinValue = 0.1
-          TabOrder = 7
+          TabOrder = 6
           Value = 1
           OnChange = UpdateVideo
         end
@@ -510,30 +510,6 @@ object MainForm: TMainForm
           Width = 129
           DropDownCount = 20
           ItemHeight = 15
-          Style = csDropDownList
-          TabOrder = 4
-          OnChange = UpdateGUI
-        end
-        object Label19: TLabel
-          Left = 8
-          Height = 15
-          Top = 68
-          Width = 180
-          Caption = 'Motion prediction blending mode'
-          ParentColor = False
-        end
-        object cbxBlendingMode: TComboBox
-          Left = 346
-          Height = 23
-          Top = 64
-          Width = 129
-          DropDownCount = 20
-          ItemHeight = 15
-          Items.Strings = (
-            'No blending'
-            'Weighting only'
-            'Full blending'
-          )
           Style = csDropDownList
           TabOrder = 3
           OnChange = UpdateGUI
