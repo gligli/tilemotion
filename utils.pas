@@ -26,6 +26,11 @@ const
 
   // don't change these
 
+  cMDScreenWidth = 320;
+  cMDScreenHeight = 240;
+  cMDPaletteCount = 4;
+  cMDPaletteSize = 15;
+
   cLumaDiv = cRedMul + cGreenMul + cBlueMul;
 
   cBitsPerCompBits = 3;

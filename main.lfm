@@ -238,9 +238,7 @@ object MainForm: TMainForm
             '2'
             '4'
             '8'
-            '16'
-            '32'
-            '64'
+            '15'
           )
           TabOrder = 10
           OnChange = UpdateGUI
@@ -256,20 +254,6 @@ object MainForm: TMainForm
             '1'
             '2'
             '4'
-            '8'
-            '16'
-            '32'
-            '64'
-            '128'
-            '256'
-            '512'
-            '1024'
-            '2048'
-            '4096'
-            '8192'
-            '16384'
-            '32768'
-            '65536'
           )
           TabOrder = 9
           OnChange = UpdateGUI
@@ -282,17 +266,9 @@ object MainForm: TMainForm
           DropDownCount = 20
           ItemHeight = 15
           Items.Strings = (
-            '0.25'
-            '0.333333'
-            '0.5'
-            '0.666667'
-            '1'
-            '1.5'
-            '2'
-            '3'
-            '4'
+            ''
           )
-          Style = csDropDownList
+          ReadOnly = True
           TabOrder = 6
           OnChange = UpdateGUI
         end
@@ -329,6 +305,7 @@ object MainForm: TMainForm
             '64'
             '128'
           )
+          ReadOnly = True
           TabOrder = 11
           OnChange = UpdateGUI
         end
@@ -341,10 +318,8 @@ object MainForm: TMainForm
           ItemHeight = 15
           Items.Strings = (
             '1'
-            '2'
-            '3'
-            '4'
           )
+          ReadOnly = True
           Style = csDropDownList
           TabOrder = 12
           OnChange = UpdateGUI

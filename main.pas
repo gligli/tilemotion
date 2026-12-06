@@ -290,9 +290,9 @@ begin
 
   if InRange(FTilingEncoder.RenderFrameIndex, 0, High(FTilingEncoder.Frames)) and
       Assigned(FTilingEncoder.Frames[FTilingEncoder.RenderFrameIndex].PKeyFrame) and
-      InRange(palIdx, 0, High(FTilingEncoder.Palettes)) then
+      InRange(palIdx, 0, High(FTilingEncoder.Frames[FTilingEncoder.RenderFrameIndex].PKeyFrame.Palettes)) then
   begin
-    useCount := FTilingEncoder.Palettes[palIdx].UseCount;
+    useCount := FTilingEncoder.Frames[FTilingEncoder.RenderFrameIndex].PKeyFrame.Palettes[palIdx].UseCount;
     llPalTileDesc.Caption := Format('Palette #: %3d, UseCount: %6d', [palIdx, useCount]);
   end
   else
@@ -303,14 +303,14 @@ end;
 
 procedure TMainForm.imgPaletteMouseWheelDown(Sender: TObject; Shift: TShiftState; MousePos: TPoint; var Handled: Boolean);
 begin
-  sbPalettes.Position := EnsureRange(sbPalettes.Position + sbPalettes.LargeChange, 0, Length(FTilingEncoder.Palettes) - sbPalettes.LargeChange);
+  sbPalettes.Position := EnsureRange(sbPalettes.Position + sbPalettes.LargeChange, 0, FTilingEncoder.PaletteCount - sbPalettes.LargeChange);
   Handled := True;
   imgPalette.Invalidate;
 end;
 
 procedure TMainForm.imgPaletteMouseWheelUp(Sender: TObject; Shift: TShiftState; MousePos: TPoint; var Handled: Boolean);
 begin
-  sbPalettes.Position := EnsureRange(sbPalettes.Position - sbPalettes.LargeChange, 0, Length(FTilingEncoder.Palettes) - sbPalettes.LargeChange);
+  sbPalettes.Position := EnsureRange(sbPalettes.Position - sbPalettes.LargeChange, 0, FTilingEncoder.PaletteCount - sbPalettes.LargeChange);
   Handled := True;
   imgPalette.Invalidate;
 end;
@@ -318,6 +318,7 @@ end;
 procedure TMainForm.imgPalettePaint(Sender: TObject);
 var
   x, y, palCnt, rectSize: Integer;
+  kf: TKeyFrame;
   C: TCanvas;
   R: TRect;
 begin
@@ -331,17 +332,22 @@ begin
   R.Right := rectSize;
   R.Bottom := rectSize;
 
+  kf := nil;
+  if InRange(FTilingEncoder.RenderFrameIndex, 0, High(FTilingEncoder.Frames)) and
+      Assigned(FTilingEncoder.Frames[FTilingEncoder.RenderFrameIndex].PKeyFrame) then
+    kf := FTilingEncoder.Frames[FTilingEncoder.RenderFrameIndex].PKeyFrame;
+
   C.Brush.Style := bsSolid;
   for y := sbPalettes.Position to sbPalettes.Position + palCnt - 1 do
   begin
     for x := 0 to FTilingEncoder.PaletteSize - 1 do
     begin
       C.Brush.Color := clAqua;
-      if y < Length(FTilingEncoder.Palettes) then
+      if y < Length(kf.Palettes) then
       begin
         C.Brush.Color := clFuchsia;
-        if x < Length(FTilingEncoder.Palettes[y].PaletteRGB) then
-          C.Brush.Color := FTilingEncoder.Palettes[y].PaletteRGB[x] and $ffffff;
+        if x < Length(kf.Palettes[y].PaletteRGB) then
+          C.Brush.Color := kf.Palettes[y].PaletteRGB[x] and $ffffff;
       end;
       C.FillRect(R);
       R.Offset(rectSize, 0);
@@ -690,7 +696,7 @@ begin
   P := imgPalette.ScreenToClient(Mouse.CursorPos);
 
   palIdx := Max(0, iDivDef(P.Y, imgPalette.Tag, 0) + sbPalettes.Position);
-  if palIdx < Length(FTilingEncoder.Palettes) then
+  if palIdx < FTilingEncoder.PaletteCount then
   begin
     sedPalIdx.Value := palIdx;
     FTilingEncoder.RenderPaletteIndex := palIdx;
@@ -721,6 +727,7 @@ begin
   imgSource.Picture.Bitmap := FTilingEncoder.InputBitmap;
   imgDest.Picture.Bitmap := FTilingEncoder.OutputBitmap;
   imgTiles.Picture.Bitmap := FTilingEncoder.TilesBitmap;
+  imgPalette.Invalidate;
 
   pnLbl.Caption := FTilingEncoder.RenderTitleText;
   lblCorrel.Caption := FormatFloat('##0.000000', FTilingEncoder.RenderPsychoVisualQuality);
@@ -748,7 +755,6 @@ begin
     FTilingEncoder.FrameCountSetting := seFrameCount.Value;
     FTilingEncoder.PaletteCount := StrToIntDef(cbxPalCount.Text, 1);
     FTilingEncoder.PaletteSize := StrToIntDef(cbxPalSize.Text, 2);
-    FTilingEncoder.Scaling := StrToFloatDef(cbxScaling.Text, 1.0, InvariantFormatSettings);
 
     FTilingEncoder.RenderPlaying := chkPlay.Checked;
     FTilingEncoder.RenderFrameIndex := Max(0, tbFrame.Position);
@@ -804,7 +810,7 @@ begin
     imgSource.Proportional := chkStretch.State = cbGrayed;
     imgDest.Proportional := imgSource.Proportional;
     tbFrame.PageSize := Round(FTilingEncoder.FramesPerSecond);
-    sbPalettes.Max := Max(0, Length(FTilingEncoder.Palettes) - sbPalettes.LargeChange);
+    sbPalettes.Max := Max(0, FTilingEncoder.PaletteCount - sbPalettes.LargeChange);
     sbTiles.Max := FTilingEncoder.RenderTilePageCount - sbTiles.LargeChange;
 
     if FTrackbarTickCount <> FTilingEncoder.KeyFrameCount then
