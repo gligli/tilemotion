@@ -121,7 +121,7 @@ type
     UseCount: Cardinal;
     TmpIndex, MergeIndex, KFIndex: Integer;
     PalIdx: Integer;
-    Flags: set of (tfActive, tfHasRGBPixels, tfHasPalPixels, tfHMirror_Initial, tfVMirror_Initial, tfShadowed);
+    Flags: set of (tfActive, tfHasRGBPixels, tfHasPalPixels, tfVMirror_Initial, tfShadowed);
   end;
 
   { TTileHelper }
@@ -131,13 +131,11 @@ type
     function GetActive: Boolean;
     function GetHasPalPixels: Boolean;
     function GetHasRGBPixels: Boolean;
-    function GetHMirror_Initial: Boolean;
     function GetShadowed: Boolean;
     function GetVMirror_Initial: Boolean;
     procedure SetActive(AValue: Boolean);
     procedure SetHasPalPixels(AValue: Boolean);
     procedure SetHasRGBPixels(AValue: Boolean);
-    procedure SetHMirror_Initial(AValue: Boolean);
     procedure SetShadowed(AValue: Boolean);
     procedure SetVMirror_Initial(AValue: Boolean);
   public
@@ -178,7 +176,6 @@ type
     property Active: Boolean read GetActive write SetActive;
     property HasRGBPixels: Boolean read GetHasRGBPixels write SetHasRGBPixels;
     property HasPalPixels: Boolean read GetHasPalPixels write SetHasPalPixels;
-    property HMirror_Initial: Boolean read GetHMirror_Initial write SetHMirror_Initial;
     property VMirror_Initial: Boolean read GetVMirror_Initial write SetVMirror_Initial;
     property Shadowed: Boolean read GetShadowed write SetShadowed;
   end;
@@ -193,7 +190,7 @@ type
       False: (MotionX, MotionY: ShortInt; MotionBackBufferOffset: Byte);
       True: (Alpha: Byte; Weight: ShortInt; BlendBackBufferOffset: Byte);
     end;
-    Flags: set of (tmfHMirror, tmfVMirror, tmfPredicted, tmfBlended); // 1
+    Flags: set of (tmfVMirror, tmfPredicted, tmfBlended); // 1
   end;
 
 {$if SizeOf(TTileMapItem) <> 16}
@@ -209,12 +206,10 @@ type
 
   TTileMapItemHelper = record helper for TTileMapItem
   private
-    function GetHMirror: Boolean;
     function GetIsBlended: Boolean;
     function GetIsMotion: Boolean;
     function GetIsSmoothed: Boolean;
     function GetVMirror: Boolean;
-    procedure SetHMirror(AValue: Boolean);
     procedure SetIsBlended(AValue: Boolean);
     procedure SetVMirror(AValue: Boolean);
     function GetIsPredicted: Boolean;
@@ -226,7 +221,6 @@ type
     property IsMotion: Boolean read GetIsMotion;
     property IsBlended: Boolean read GetIsBlended write SetIsBlended;
     property IsSmoothed: Boolean read GetIsSmoothed;
-    property HMirror: Boolean read GetHMirror write SetHMirror;
     property VMirror: Boolean read GetVMirror write SetVMirror;
   end;
 
@@ -730,11 +724,6 @@ begin
     Flags := [];
 end;
 
-function TTileMapItemHelper.GetHMirror: Boolean;
-begin
-  Result := tmfHMirror in Flags;
-end;
-
 function TTileMapItemHelper.GetIsBlended: Boolean;
 begin
   Result := tmfBlended in Flags;
@@ -755,14 +744,6 @@ end;
 function TTileMapItemHelper.GetVMirror: Boolean;
 begin
   Result := tmfVMirror in Flags;
-end;
-
-procedure TTileMapItemHelper.SetHMirror(AValue: Boolean);
-begin
-  if AValue then
-    Flags += [tmfHMirror]
-  else
-    Flags -= [tmfHMirror];
 end;
 
 procedure TTileMapItemHelper.SetIsBlended(AValue: Boolean);
@@ -808,11 +789,6 @@ begin
   Result := tfHasRGBPixels in Flags;
 end;
 
-function TTileHelper.GetHMirror_Initial: Boolean;
-begin
-  Result := tfHMirror_Initial in Flags;
-end;
-
 function TTileHelper.GetShadowed: Boolean;
 begin
   Result := tfShadowed in Flags;
@@ -845,14 +821,6 @@ begin
     Flags += [tfHasRGBPixels]
   else
     Flags -= [tfHasRGBPixels];
-end;
-
-procedure TTileHelper.SetHMirror_Initial(AValue: Boolean);
-begin
-  if AValue then
-    Flags += [tfHMirror_Initial]
-  else
-    Flags -= [tfHMirror_Initial];
 end;
 
 procedure TTileHelper.SetShadowed(AValue: Boolean);
@@ -1200,7 +1168,6 @@ begin
   MergeIndex := ATile.MergeIndex;
   KFIndex := ATile.KFIndex;
   Active := ATile.Active;
-  HMirror_Initial := ATile.HMirror_Initial;
   VMirror_Initial := ATile.VMirror_Initial;
 
   if HasPalPixels and ATile.HasPalPixels then
@@ -2159,7 +2126,7 @@ var
     TMI := @TileMap[sy, sx];
     FrameTile := FrameTiles[AIndex];
 
-    Encoder.ConvertToCpnPixels(FrameTile^, False, False, FrameTile^.VMirror_Initial, FrameTile^.HMirror_Initial, nil, CurCpnPixels);
+    Encoder.ConvertToCpnPixels(FrameTile^, False, False, FrameTile^.VMirror_Initial, False, nil, CurCpnPixels);
     Encoder.ComputeCpnPixelsPsyVisFeatures(CurCpnPixels, pvsPSNRHVS, cColorCpns, @CurDCT[0]);
 
     dx := sx shl cTileWidthBits;
@@ -2369,7 +2336,7 @@ procedure TFrame.DirectBlit(AMTPool: TMTPool; const ABuffer: TIntegerDynArray2);
       dx := sx shl cTileWidthBits;
 
       FrameTile := FrameTiles[yx];
-      FrameTile^.BlitRGBPixels(ABuffer, FrameTile^.VMirror_Initial, FrameTile^.HMirror_Initial, dy, dx);
+      FrameTile^.BlitRGBPixels(ABuffer, FrameTile^.VMirror_Initial, False, dy, dx);
 
       Inc(yx);
     end;
@@ -2435,7 +2402,7 @@ procedure TFrame.PredictedBlit(AMTPool: TMTPool; AFrameBuffer: TFrameBuffer);
       begin
         // draw fb (pal tile)
 
-        Encoder.FTiles[TMI^.TileIdx]^.BlitPalPixels(FrontBuf, PKeyFrame.Palettes[TMI^.PalIdx].PaletteRGB, TMI^.VMirror, TMI^.HMirror, dy, dx);
+        Encoder.FTiles[TMI^.TileIdx]^.BlitPalPixels(FrontBuf, PKeyFrame.Palettes[TMI^.PalIdx].PaletteRGB, TMI^.VMirror, False, dy, dx);
       end;
 
       errCml += TMI^.Error;
@@ -2527,13 +2494,10 @@ begin
     Tile^.Active := True;
     Tile^.UseCount := 1;
     Tile^.TmpIndex := -1;
-    Tile^.HMirror_Initial := HMirror;
     Tile^.VMirror_Initial := VMirror;
 
-    TMI^.HMirror := HMirror;
     TMI^.VMirror := VMirror;
 
-    if HMirror then Encoder.HMirrorTile(Tile^);
     if VMirror then Encoder.VMirrorTile(Tile^);
 
     Encoder.ConvertToCpnPixels(Tile^, False, False, False, False, nil, CpnPixels);
@@ -2587,10 +2551,9 @@ var
 
     if InRange(dsIdx, 0, DS^.KNNSize - 1) then
     begin
-      TMI^.TileIdx := (dsIdx shr 2) div Encoder.PaletteCount;
-      TMI^.PalIdx := (dsIdx shr 2) mod Encoder.PaletteCount;
-      TMI^.VMirror := FrameTile^.VMirror_Initial xor ((dsIdx and 2) <> 0);
-      TMI^.HMirror := FrameTile^.HMirror_Initial xor ((dsIdx and 1) <> 0);
+      TMI^.TileIdx := (dsIdx shr 1) div Encoder.PaletteCount;
+      TMI^.PalIdx := (dsIdx shr 1) mod Encoder.PaletteCount;
+      TMI^.VMirror := FrameTile^.VMirror_Initial xor ((dsIdx and 1) <> 0);
       TMI^.Error := err;
       TMI^.IsPredicted := False;
     end;
@@ -2861,10 +2824,8 @@ procedure TTilingEncoder.Dither;
 
     GetTileHVMirrorHeuristics(Tile^, True, HMirror, VMirror);
 
-    Tile^.HMirror_Initial := Tile^.HMirror_Initial xor HMirror;
     Tile^.VMirror_Initial := Tile^.VMirror_Initial xor VMirror;
 
-    if HMirror then HMirrorTile(Tile^);
     if VMirror then VMirrorTile(Tile^);
   end;
 
@@ -3583,7 +3544,6 @@ var
   YilList: array[0 .. cDitheringListLen - 1] of Byte;
 begin
   // put tile back in its natural mirrors for ordered dithering to work properly
-  if ATile.HMirror_Initial then HMirrorTile(ATile);
   if ATile.VMirror_Initial then VMirrorTile(ATile);
   try
     if FDitheringUseThomasKnoll then
@@ -3608,7 +3568,6 @@ begin
         end;
     end;
   finally
-    if ATile.HMirror_Initial then HMirrorTile(ATile);
     if ATile.VMirror_Initial then VMirrorTile(ATile);
   end;
 end;
@@ -4310,7 +4269,7 @@ const
 
 var
   sx, sy, globalTileCount, col, off, siz: Integer;
-  hmir, vmir: Boolean;
+  vmir: Boolean;
   tidx: Int64;
   errCml: UInt64;
   pFB: PInteger;
@@ -4378,16 +4337,14 @@ begin
           begin
             tilePtr := Frame.FrameTiles[sy * FTileMapWidth + sx];
 
-            hmir := tilePtr^.HMirror_Initial;
             vmir := tilePtr^.VMirror_Initial;
 
             if not FRenderMirrored then
             begin
-              hmir := False;
               vmir := False;
             end;
 
-            DrawTile(TempBuf, nil, tilePtr, 0, 0, hmir, vmir, True);
+            DrawTile(TempBuf, nil, tilePtr, 0, 0, False, vmir, True);
 
             BlitBuffer(TempBuf, pFB, sy, sx, FInputBitmap.Width);
           end;
@@ -4451,16 +4408,14 @@ begin
                 pal := Frame.PKeyFrame.Palettes[FRenderPaletteIndex].PaletteRGB;
               end;
 
-            hmir := TMI^.HMirror;
             vmir := TMI^.VMirror;
 
             if not FRenderMirrored then
             begin
-              hmir := False;
               vmir := False;
             end;
 
-            DrawTile(FRenderFrameBuffer.GetBuffer, pal, tilePtr, sy, sx, hmir, vmir, False);
+            DrawTile(FRenderFrameBuffer.GetBuffer, pal, tilePtr, sy, sx, False, vmir, False);
           end
           else
           begin
@@ -4570,16 +4525,14 @@ begin
               if FRenderOutputDithered and (Length(Frame.PKeyFrame.Palettes) > 0) then
                 pal := Frame.PKeyFrame.Palettes[IfThen(FRenderPaletteIndex < 0, Max(0, tilePtr^.PalIdx), FRenderPaletteIndex)].PaletteRGB;
 
-              hmir := tilePtr^.HMirror_Initial;
               vmir := tilePtr^.VMirror_Initial;
 
               if not FRenderMirrored then
               begin
-                hmir := False;
                 vmir := False;
               end;
 
-              DrawTile(TempBuf, pal, tilePtr, 0, 0, hmir, vmir, False);
+              DrawTile(TempBuf, pal, tilePtr, 0, 0, False, vmir, False);
 
               BlitBuffer(TempBuf, pFB, sy, sx, FTilesBitmap.Width);
             end;
@@ -5097,7 +5050,7 @@ var
   procedure DoPsyV(AIndex: PtrInt; AData: Pointer);
   var
     palIdx, dsIdx: Integer;
-    HMirror, VMirror: Boolean;
+    VMirror: Boolean;
     T: PTile;
     CpnPixels: TCpnPixels;
     pal: TIntegerDynArray;
@@ -5105,19 +5058,18 @@ var
     T := Tiles[AIndex];
     Assert(T^.Active);
 
-    dsIdx := AIndex * PaletteCount * 4 {H/V mirrors};
+    dsIdx := AIndex * PaletteCount * 2 {V mirrors};
 
     for palIdx := 0 to PaletteCount - 1 do
     begin
       pal := FKeyFrames[AKFIdx].Palettes[palIdx].PaletteRGB;
 
       for VMirror := False to True do
-        for HMirror := False to True do
-        begin
-          ConvertToCpnPixels(T^, True, False, VMirror, HMirror, pal, CpnPixels);
-          ComputeCpnPixelsPsyVisFeatures(CpnPixels, pvsPSNRHVS, cColorCpns, DS^.DatasetPtrs[dsIdx]);
-          Inc(dsIdx);
-        end;
+      begin
+        ConvertToCpnPixels(T^, True, False, VMirror, False, pal, CpnPixels);
+        ComputeCpnPixelsPsyVisFeatures(CpnPixels, pvsPSNRHVS, cColorCpns, DS^.DatasetPtrs[dsIdx]);
+        Inc(dsIdx);
+      end;
     end;
   end;
 
@@ -5130,7 +5082,7 @@ begin
   DS := New(PTilingDataset);
   FillChar(DS^, SizeOf(TTilingDataset), 0);
 
-  DS^.KNNSize := Length(FTiles) * PaletteCount * 4 {H/V mirrors};
+  DS^.KNNSize := Length(FTiles) * PaletteCount * 2 {V mirrors};
   SetLength(DS^.Dataset, DS^.KNNSize * cTileDCTSize);
   SetLength(DS^.DatasetPtrs, DS^.KNNSize);
 
@@ -5527,7 +5479,7 @@ var
     end
     else
     begin
-      attrs := (Ord(TMI.VMirror) shl 1) or Ord(TMI.HMirror);
+      attrs := Ord(TMI.VMirror);
       finalTileIdx := FTiles[TMI.TileIdx]^.TmpIndex;
 
       isKeyFrameTile := finalTileIdx >= Length(globalTiles);
@@ -5542,7 +5494,7 @@ var
 
       if isPalTile then
       begin
-        DoCmd(gtPalTile, attrs or (Ord(isKeyFrameTile) shl 2));
+        DoCmd(gtPalTile, attrs or (Ord(isKeyFrameTile) shl 1));
         DoDWord(finalTileIdx);
         DoWord(TMI.PalIdx);
       end
