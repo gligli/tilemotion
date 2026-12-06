@@ -343,7 +343,7 @@ begin
     for x := 0 to FTilingEncoder.PaletteSize - 1 do
     begin
       C.Brush.Color := clAqua;
-      if y < Length(kf.Palettes) then
+      if Assigned(kf) and (y < Length(kf.Palettes)) then
       begin
         C.Brush.Color := clFuchsia;
         if x < Length(kf.Palettes[y].PaletteRGB) then
@@ -749,7 +749,7 @@ begin
     FTilingEncoder.OutputFileName := edOutput.Text;
     FTilingEncoder.StartFrame := seStartFrame.Value;
     FTilingEncoder.FrameCountSetting := seFrameCount.Value;
-    FTilingEncoder.PaletteCount := StrToIntDef(cbxPalCount.Text, 1);
+    FTilingEncoder.PaletteCountSetting := StrToIntDef(cbxPalCount.Text, 1);
     FTilingEncoder.PaletteSize := StrToIntDef(cbxPalSize.Text, 2);
 
     FTilingEncoder.RenderPlaying := chkPlay.Checked;
@@ -850,7 +850,7 @@ begin
    cbxScaling.Text := FloatToStr(FTilingEncoder.Scaling);
 
    cbxPalSize.Text := IntToStr(FTilingEncoder.PaletteSize);
-   cbxPalCount.Text := IntToStr(FTilingEncoder.PaletteCount);
+   cbxPalCount.Text := IntToStr(FTilingEncoder.PaletteCountSetting);
 
    cbxMPRadius.Text := IntToStr(FTilingEncoder.MotionPredictRadius);
    cbxMPMBF.Text := IntToStr(FTilingEncoder.MotionPredictMaxBufferedFrames);
