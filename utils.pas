@@ -30,6 +30,7 @@ const
   cMDScreenHeight = 240;
   cMDPaletteCount = 4;
   cMDPaletteSize = 15;
+  cMDBitsPerComp = 3;
 
   cLumaDiv = cRedMul + cGreenMul + cBlueMul;
 

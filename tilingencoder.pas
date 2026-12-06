@@ -384,6 +384,7 @@ type
 
     procedure DoPalettization;
     procedure QuantizeUsingYakmo(APalIdx, AColorCount: Integer);
+    procedure QuantizePosterizerBased(APalIdx, APosterizeBpc: Integer);
     procedure DoQuantization(APalIdx: Integer);
 
     procedure LogPSNR;
@@ -1414,6 +1415,138 @@ begin
   end;
 end;
 
+procedure TKeyFrame.QuantizePosterizerBased(APalIdx, APosterizeBpc: Integer);
+const
+  cAddlColors : array[0..1] of Integer = ($ffffff, $000000);
+
+  procedure PosterizePalette(DPal: TDetailedPalette);
+  var
+    i: Integer;
+    rr, gg, bb: Byte;
+    DPItem: PDetailedColor;
+  begin
+    for i := 0 to DPal.Count - 1 do
+    begin
+      DPItem := DPal[i];
+
+      FromRGB(DPItem^.RGB, rr, gg, bb);
+
+      rr := PosterizeBpc(rr, APosterizeBpc);
+      gg := PosterizeBpc(gg, APosterizeBpc);
+      bb := PosterizeBpc(bb, APosterizeBpc);
+
+      DPItem^.RGB := ToRGB(rr, gg, bb);
+    end;
+  end;
+
+  function HasColor(DPal: TDetailedPalette; AColor: Integer): Boolean;
+  var i: Integer;
+  begin
+    Result := False;
+    for i := 0 to DPal.Count - 1 do
+      if DPal[i]^.RGB = AColor then
+        Exit(True);
+  end;
+
+var
+  i, j, prevCol, col, uniqueColCount, pbColCount, bestUniqueColCount, bestPbColCount: Integer;
+  rr, gg, bb: Byte;
+  DPItem: PDetailedColor;
+  DPal: TDetailedPalette;
+begin
+  bestUniqueColCount := -1;
+  bestPbColCount := -1;
+  pbColCount := Encoder.FPaletteSize;
+
+  DPal := Palettes[APalIdx].DetailedPalette;
+
+  repeat
+    // call appropriate method
+
+    QuantizeUsingYakmo(APalIdx, pbColCount);
+
+    // posterize palette
+
+    PosterizePalette(DPal);
+
+    // count unique colors
+
+    DPal.Sort(@CompareDetailedColorYSH);
+    uniqueColCount := DPal.Count;
+    prevCol := -1;
+    for i := 0 to DPal.Count - 1 do
+    begin
+      DPItem := DPal[i];
+      col := DPItem^.RGB;
+      if col = prevCol then
+        Dec(uniqueColCount);
+      prevCol := col;
+    end;
+
+    Inc(pbColCount);
+    New(DPItem);
+    DPal.Add(DPItem);
+
+    if (uniqueColCount >= bestUniqueColCount) and (uniqueColCount <= Encoder.FPaletteSize) then
+    begin
+      bestUniqueColCount := uniqueColCount;
+      bestPbColCount := pbColCount;
+    end;
+
+    // clear palette
+
+    for i := 0 to DPal.Count - 1 do
+      Dispose(DPal[i]);
+    DPal.Clear;
+
+  until (uniqueColCount = Encoder.FPaletteSize) or (pbColCount >= Encoder.FPaletteSize shl 2);
+
+  // call appropriate method
+
+  QuantizeUsingYakmo(APalIdx, bestPbColCount);
+
+  // posterize palette
+
+  PosterizePalette(DPal);
+
+  // prune duplicate colors
+
+  DPal.Sort(@CompareDetailedColorYSH);
+  prevCol := -1;
+  for i := 0 to DPal.Count - 1 do
+  begin
+    DPItem := DPal[i];
+    col := DPItem^.RGB;
+    if col = prevCol then
+    begin
+      Dispose(DPal[i]);
+      DPal[i] := nil;
+    end;
+    prevCol := col;
+  end;
+  DPal.Pack;
+
+  // ensure enough colors (stuff with commmon colors)
+
+  j := 0;
+  for i := DPal.Count to Encoder.FPaletteSize - 1 do
+  begin
+    New(DPItem);
+    FillChar(DPItem^, SizeOf(TDetailedColor), 0);
+
+    while HasColor(DPal, cAddlColors[j]) and (j < High(cAddlColors)) do
+      Inc(j);
+
+    DPItem^.RGB := cAddlColors[j];
+    FromRGB(DPItem^.RGB, rr, gg, bb);
+    RGBToHSV(rr, gg, bb, DPItem^.Hue, DPItem^.Sat, DPItem^.Val);
+    DPItem^.Luma := ToLuma(rr, gg, bb);
+
+    DPal.Add(DPItem);
+  end;
+  DPal.Sort(@CompareDetailedColorYSH);
+end;
+
 procedure TKeyFrame.DoQuantization(APalIdx: Integer);
 var
   DetailedPal: TDetailedPalette;
@@ -1424,7 +1557,7 @@ begin
   try
     // do quantize
 
-    QuantizeUsingYakmo(APalIdx, Encoder.PaletteSize);
+    QuantizePosterizerBased(APalIdx, cMDBitsPerComp);
 
     // split most used colors into tile palettes
 
@@ -4511,7 +4644,7 @@ begin
   PaletteSize := cMDPaletteSize;
   PaletteCount := cMDPaletteCount;
 
-  MotionPredictRadius := 32;
+  MotionPredictRadius := 16;
   MotionPredictMaxBufferedFrames := 1;
   MotionPredictBlendingMode := bmNone;
 
