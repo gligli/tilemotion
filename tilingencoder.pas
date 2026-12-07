@@ -1515,7 +1515,7 @@ begin
       prevCol := col;
     end;
 
-    if (uniqueColCount > bestUniqueColCount) and (uniqueColCount <= Encoder.FPaletteSize) then
+    if (uniqueColCount >= bestUniqueColCount) and (uniqueColCount <= Encoder.FPaletteSize) then
     begin
       bestUniqueColCount := uniqueColCount;
       bestPbColCount := pbColCount;
