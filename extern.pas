@@ -16,6 +16,7 @@ type
   TIntegerDynArray2 = array of TIntegerDynArray;
   TIntegerDynArray3 = array of TIntegerDynArray2;
   TByteDynArray2 = array of TByteDynArray;
+  TByteDynArray3 = array of TByteDynArray2;
   TFloatDynArray = array of TFloat;
   TFloatDynArray2 = array of TFloatDynArray;
   TFloatDynArray3 = array of TFloatDynArray2;

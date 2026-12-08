@@ -195,6 +195,7 @@ type
     oxmn, oxmx: Integer;
     oymn, oymx: Integer;
     PenaltyLUT: PCardinal;
+    PalIdx: Integer;
   end;
 
   PDCTCribbleState = ^TDCTCribbleState;
@@ -212,6 +213,7 @@ type
   TDCT = array[0 .. cTileDCTSize - 1] of TDCTScalar;
   TDCTDynArray = array of TDCT;
   TDCTDynArray2 = array of TDCTDynArray;
+  TDCTDynArray3 = array of TDCTDynArray2;
 
 const
   cDCTScale = -Low(TDCTScalar) / ((1 shl cBitsPerComp) * Sqr(cTileWidth));
@@ -261,8 +263,7 @@ function QuickTestEuclideanDCTPtr(pa, pb: PDCTScalar; min_dist: Cardinal): Boole
 function QuickTestEuclideanDCTPtr_asm(pa_rcx, pb_rdx: PDCTScalar; min_dist_r8: Cardinal): Boolean; register; assembler;
 function ApplyMotionPredictionPenalty(ox, oy, dx, dy, backBufOff: Integer): Cardinal;
 function ApplyBlendPredictionPenalty(alpha, weight, backBufOff: Integer): Cardinal;
-procedure CribbleEuclideanDCTPtr(cur: PDCTScalar; prev: PDCTScalar; state: PDCTCribbleState; oy: Integer);
-procedure CribbleEuclideanDCTPtr_asm(cur_rcx: PDCTScalar; prev_rdx: PDCTScalar; state_r8: PDCTCribbleState; oy_r9: Integer); register; assembler;
+procedure CribbleEuclideanDCTPtr(cur: PDCTScalar; prev: PDCTScalar; state: PDCTCribbleState; oy, palIdx: Integer);
 generic function DCTInner<T>(pCpn, pLut: T; count: Integer): Double;
 function DCTInner_asm(pCpn_rcx, pLut_rdx: PFloat): Double; register; assembler;
 function EqualQualityTileCount(tileCount: Double): Integer;
@@ -893,7 +894,7 @@ begin
   Result := (Sqr(alpha) + Sqr(weight)) * backBufOff;
 end;
 
-procedure CribbleEuclideanDCTPtr(cur: PDCTScalar; prev: PDCTScalar; state: PDCTCribbleState; oy: Integer);
+procedure CribbleEuclideanDCTPtr(cur: PDCTScalar; prev: PDCTScalar; state: PDCTCribbleState; oy, palIdx: Integer);
 var
   ox: Integer;
   err, best: Cardinal;
@@ -916,146 +917,13 @@ begin
         state^.Error := err;
         state^.Y := oy;
         state^.X := ox;
+        state^.PalIdx := palIdx;
       end;
     end;
 
     Inc(prev, cTileDCTSize);
     Inc(pPenalty);
   end;
-end;
-
-procedure CribbleEuclideanDCTPtr_asm(cur_rcx: PDCTScalar; prev_rdx: PDCTScalar; state_r8: PDCTCribbleState; oy_r9: Integer); register; assembler;
-const
-  cUnroll = 32;
-label
-  x_loop, quick_evicted, dct_bailout, dct_better, dct_loop;
-asm
-  push rax
-  push rbx
-  push rdx
-  push rsi
-  push rdi
-  push r10
-  push r11
-  push r12
-
-  sub rsp, 16 * 6
-  movdqu oword ptr [rsp], xmm0
-  movdqu oword ptr [rsp + $10], xmm1
-  movdqu oword ptr [rsp + $20], xmm2
-  movdqu oword ptr [rsp + $30], xmm3
-  movdqu oword ptr [rsp + $40], xmm4
-  movdqu oword ptr [rsp + $50], xmm5
-
-  movdqu xmm5, oword ptr [rcx]
-
-  mov ebx, dword ptr [r8]
-  mov esi, dword ptr [r8 + 5 * 4]
-  mov edi, dword ptr [r8 + 6 * 4]
-
-  mov r10, qword ptr [r8 + 9 * 4]
-  mov eax, esi
-  sub eax, dword ptr [r8 + 3 * 4]
-  lea r10, qword ptr [r10 + eax * 4]
-
-  x_loop:
-    movdqa xmm0, oword ptr [rdx]
-    psubsw xmm0, xmm5
-
-    pmaddwd xmm0, xmm0
-
-    phaddd xmm0, xmm0
-    phaddd xmm0, xmm0
-
-    movd eax, xmm0
-    add eax, dword ptr [r10]
-
-    cmp eax, ebx
-    jae quick_evicted
-
-    push rcx
-    push rdx
-    mov eax, dword ptr [r10]
-
-    // unrolled by 32 = (cTileDCTSize / cUnroll)
-
-    mov r12b, (cTileDCTSize / cUnroll)
-
-    dct_loop:
-
-      movdqu xmm1, oword ptr [rcx]
-      movdqu xmm2, oword ptr [rcx + $10]
-      movdqu xmm3, oword ptr [rcx + $20]
-      movdqu xmm4, oword ptr [rcx + $30]
-
-      psubsw xmm1, oword ptr [rdx]
-      psubsw xmm2, oword ptr [rdx + $10]
-      psubsw xmm3, oword ptr [rdx + $20]
-      psubsw xmm4, oword ptr [rdx + $30]
-
-      pmaddwd xmm1, xmm1
-      pmaddwd xmm2, xmm2
-      pmaddwd xmm3, xmm3
-      pmaddwd xmm4, xmm4
-
-      paddd xmm1, xmm2
-      paddd xmm3, xmm4
-
-      paddd xmm1, xmm3
-
-      phaddd xmm1, xmm1
-      phaddd xmm1, xmm1
-
-      lea rcx, [rcx + $40]
-      lea rdx, [rdx + $40]
-
-      movd r11d, xmm1
-      add eax, r11d
-
-      cmp eax, ebx
-      jae dct_bailout
-
-      dec r12b
-      jnz dct_loop
-
-      dct_better:
-
-        mov ebx, eax
-        mov dword ptr [r8 + 1 * 4], esi
-        mov dword ptr [r8 + 2 * 4], r9d
-
-      dct_bailout:
-
-        pop rdx
-        pop rcx
-
-    quick_evicted:
-
-    add rdx, cTileDCTSize * 2
-    add r10, 4
-
-    inc esi
-    cmp esi, edi
-    jbe x_loop
-
-  mov dword ptr [r8], ebx
-
-  movdqu xmm0, oword ptr [rsp]
-  movdqu xmm1, oword ptr [rsp + $10]
-  movdqu xmm2, oword ptr [rsp + $20]
-  movdqu xmm3, oword ptr [rsp + $30]
-  movdqu xmm4, oword ptr [rsp + $40]
-  movdqu xmm5, oword ptr [rsp + $50]
-  add rsp, 16 * 6
-
-  pop r12
-  pop r11
-  pop r10
-  pop rdi
-  pop rsi
-  pop rdx
-  pop rbx
-  pop rax
 end;
 
 generic function DCTInner<T>(pCpn, pLut: T; count: Integer): Double;
