@@ -1176,8 +1176,8 @@ var
   end;
 
 var
-  DSLen, tIdx, di, palIdx: Integer;
-
+  DSLen, tIdx, di, palIdx, iFrm, sy, sx: Integer;
+  Frame: TFrame;
   Tile: PTile;
 
   Yakmo: PYakmo;
@@ -1266,6 +1266,14 @@ begin
     end;
   end;
   Assert(YakmoDSIdx = DSLen - 1);
+
+  for iFrm := StartFrame to EndFrame do
+  begin
+    Frame := Encoder.FFrames[iFrm];
+    for sy := 0 to Encoder.FTileMapHeight - 1 do
+      for sx := 0 to Encoder.FTileMapWidth - 1 do
+        Frame.TileMap[sy, sx].PalIdx := Encoder.Tiles[Frame.TileMap[sy, sx].TileIdx]^.PalIdx;
+  end;
 end;
 
 procedure TKeyFrame.QuantizeUsingYakmo(APalIdx, AColorCount: Integer);
