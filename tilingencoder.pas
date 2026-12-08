@@ -881,6 +881,7 @@ begin
     PTile(data)^.HasPalPixels := APalPixels;
     PTile(data)^.HasRGBPixels := ARGBPixels;
     PTile(data)^.PalIdx := -1;
+    PTile(data)^.KFIndex := -1;
     Result[i] := PTile(data);
     Inc(data, size);
   end;
@@ -943,6 +944,7 @@ begin
     AArray[i]^.HasPalPixels := HasPalPx;
     AArray[i]^.HasRGBPixels := HasRGBPx;
     AArray[i]^.PalIdx := -1;
+    AArray[i]^.KFIndex := -1;
     Inc(data, size);
   end;
 end;
@@ -955,6 +957,7 @@ begin
   Result^.HasPalPixels := APalPixels;
   Result^.HasRGBPixels := ARGBPixels;
   Result^.PalIdx := -1;
+  Result^.KFIndex := -1;
 
   if APalPixels then
     FillByte(Result^.GetPalPixelsPtr^[0, 0], sqr(cTileWidth), 0);
@@ -2738,95 +2741,134 @@ end;
 
 procedure TTilingEncoder.Reduce;
 var
-  kfIdx: Integer;
-  GRPSNRData: TGRPSNRData;
+  iKF, iCentroid, iFrm, iFT, iDCT, tIdx, dsIdx, clusIdx, sy, sx, startTile, tileCount: Integer;
+  acc, sumW: Double;
+  Frame: TFrame;
+  Dataset: TDCTDynArray;
+  CpnPixels: TCpnPixels;
+  MBKM: TParallelMiniBatchKMeans;
+  Weights: TCardinalDynArray;
+  DCT: array[0 .. cTileDCTSize - 1] of Double;
   KF: TKeyFrame;
-  Frame: TFrame;
-begin
-  if Length(FFrames) = 0 then
-    Exit;
-
-  ProgressRedraw(0, '', esReduce);
-
-  GRPSNRData := SolveTileCount(FGlobalTilingTileCount);
-
-  ProgressRedraw(1, 'Solve');
-
-  WriteLn('KF first frame tile count grow factor: ', GRPSNRData.KFFFGrowFactor:9:3);
-
-  for kfIdx := 0 to High(FKeyFrames) do
-  begin
-    KF := FKeyFrames[kfIdx];
-    Frame := FFrames[KF.StartFrame];
-
-    Frame.IntraReduce(Max(2, Ceil(GRPSNRData.KFFFUnpredictedTileCount[kfIdx] * GRPSNRData.KFFFGrowFactor)));
-  end;
-
-  ProgressRedraw(2, 'KeyFrameFirstFrameReduce');
-
-  TransferTiles;
-  MakeTilesUnique(True);
-  ReindexTiles(True);
-
-  ProgressRedraw(3, 'TransferTiles');
-end;
-
-procedure TTilingEncoder.PredictMotion;
-var
-  frmIdx, frmRelIdx, iBuf: Integer;
-  isKFFF: Boolean;
-  Frame: TFrame;
-  FrameBuffer: TFrameBuffer;
-  DCTBuffer: TDCTBuffer;
-  MTPool: TMTPool;
+  KFWeight: TDoubleDynArray;
+  T: PTile;
 begin
   if (Length(FFrames) = 0) or (FMotionPredictRadius <= 0) then
     Exit;
 
-  ProgressRedraw(0, '', esPredict);
+  ProgressRedraw(0, '', esReduce);
 
-  MTPool := TMTPool.Create(MaxThreadCount);
-  FrameBuffer := TFrameBuffer.Create(FMotionPredictMaxBufferedFrames + 1, FScreenHeight, FScreenWidth);
-  DCTBuffer := TDCTBuffer.Create(FMotionPredictMaxBufferedFrames, (FScreenHeight - cTileWidth + 1) * (FScreenWidth - cTileWidth + 1));
-  try
-    for frmIdx := 0 to High(FFrames) do
+  // compute tile count weighting for keyframes
+
+  sumW := 0.0;
+  SetLength(KFWeight, Length(FKeyFrames));
+  for iKF := 0 to High(FKeyFrames) do
+  begin
+    KF := FKeyFrames[iKF];
+
+    acc := 0.0;
+    for iFrm := KF.StartFrame + 1 to KF.EndFrame do
     begin
-      Frame := FFrames[frmIdx];
+      Frame := FFrames[iFrm];
 
-      isKFFF := Frame.Index = Frame.PKeyFrame.StartFrame;
-      frmRelIdx := Frame.Index - Frame.PKeyFrame.StartFrame;
+      acc += 1.0 / max(0.1, Frame.InterframeCorrelation);
+    end;
+
+    KFWeight[iKF] := acc;
+
+    sumW += acc;
+  end;
+
+  sumW := DivDef(1.0, sumW, 1.0);
+  for iKF := 0 to High(FKeyFrames) do
+    KFWeight[iKF] *= sumW;
+
+  ProgressRedraw(1, 'TileCountWeighting');
+
+  TTile.Array1DDispose(FTiles);
+  FTiles := TTile.Array1DNew(FGlobalTilingTileCount, True, True);
+  startTile := 0;
+
+  for iKF := 0 to High(FKeyFrames) do
+  begin
+    KF := FKeyFrames[iKF];
+
+    tileCount := Max(1, Floor(FGlobalTilingTileCount * KFWeight[iKF]));
+    WriteLn('KF: ', KF.StartFrame:8, ' FrameCount: ', KF.FrameCount:4, ' TileCount: ', tileCount:8);
+
+    SetLength(Dataset, KF.FrameCount * FTileMapSize);
+    SetLength(Weights, Length(Dataset));
+
+    dsIdx := 0;
+    for iFrm := KF.StartFrame to KF.EndFrame do
+    begin
+      Frame := FFrames[iFrm];
 
       Frame.AcquireFrameTiles;
       try
-        Frame.DirectBlit(MTPool, FrameBuffer.GetBuffer);
-
-        if isKFFF then
+        for iFT := 0 to FTileMapSize - 1 do
         begin
-          Frame.PrepareDCTs(MTPool, DCTBuffer.GetBuffer, FrameBuffer.GetBuffer);
-          Frame.Predict(MTPool, FMotionPredictRadius, 0, DCTBuffer, FrameBuffer)
-        end
-        else
-        begin
-          for iBuf := 1 to Min(FMotionPredictMaxBufferedFrames, frmRelIdx) do
-            Frame.Predict(MTPool, FMotionPredictRadius, iBuf, DCTBuffer, FrameBuffer);
-          Frame.PrepareDCTs(MTPool, DCTBuffer.GetBuffer, FrameBuffer.GetBuffer);
+          ConvertToCpnPixels(Frame.FrameTiles[iFT]^, False, False, False, False, nil, CpnPixels);
+          ComputeCpnPixelsPsyVisFeatures(CpnPixels, pvsPSNRHVS, cColorCpns, Dataset[dsIdx]);
+          Weights[dsIdx] := IfThen(Frame.PKeyFrame.StartFrame = iFrm, Frame.PKeyFrame.FrameCount, 1);
+          Inc(dsIdx);
         end;
       finally
         Frame.ReleaseFrameTiles;
       end;
 
-      DCTBuffer.AdvanceFrame;
-      FrameBuffer.AdvanceFrame;
-
-      Write(frmIdx + 1:8, ' / ', Length(FFrames):8, #13);
+      Write(iFrm - KF.StartFrame + 1:8, ' / ', KF.FrameCount:8, #13);
     end;
+    Assert(dsIdx = Length(Dataset));
 
-    ProgressRedraw(1, 'PredictMotion');
-  finally
-    DCTBuffer.Free;
-    FrameBuffer.Free;
-    MTPool.Free;
+    Write('':40, #13);
+
+    MBKM := TParallelMiniBatchKMeans.Create(Dataset, Weights, tileCount, FTileMapSize, MaxThreadCount, False);
+    try
+      MBKM.Run;
+
+      for iCentroid := 0 to High(MBKM.Centroids) do
+      begin
+        T := FTiles[startTile + iCentroid];
+        T^.Active := True;
+        T^.UseCount := 0;
+        T^.KFIndex := iKF;
+
+        for iDCT := 0 to cTileDCTSize - 1 do
+          DCT[iDCT] := MBKM.Centroids[iCentroid, iDCT];
+
+        ComputeInvTilePsyVisFeatures(@DCT[0], pvsPSNRHVS,  False, cColorCpns, T^);
+      end;
+
+      clusIdx := 0;
+      for iFrm := KF.StartFrame to KF.EndFrame do
+        for sy := 0 to FTileMapHeight - 1 do
+          for sx := 0 to FTileMapWidth - 1 do
+          begin
+            tIdx := startTile + MBKM.Clusters[clusIdx];
+            FFrames[iFrm].TileMap[sy, sx].TileIdx := tIdx;
+            Inc(FTiles[tIdx]^.UseCount);
+            Inc(clusIdx);
+          end;
+
+      startTile += Length(MBKM.Centroids);
+    finally
+      MBKM.Free;
+    end;
   end;
+  Assert(startTile <= Length(FTiles));
+
+  ProgressRedraw(2, 'Reduce');
+
+  MakeTilesUnique(True);
+  ReindexTiles(True);
+
+  ProgressRedraw(3, 'Reindex');
+end;
+
+procedure TTilingEncoder.PredictMotion;
+begin
+
 end;
 
 procedure TTilingEncoder.Reconstruct;
@@ -4571,9 +4613,9 @@ begin
   DitheringUseThomasKnoll := False;
   DitheringYliluoma2MixedColors := 4;
 
-  ShotTransMaxSecondsPerKF := 15.0;  // maximum seconds between keyframes
-  ShotTransMinSecondsPerKF := 1.0;  // minimum seconds between keyframes
-  ShotTransCorrelLoThres := 0.9;   // interframe pearson correlation low limit
+  ShotTransMaxSecondsPerKF := 5.0;  // maximum seconds between keyframes
+  ShotTransMinSecondsPerKF := 0.25; // minimum seconds between keyframes
+  ShotTransCorrelLoThres := 0.75;   // interframe pearson correlation low limit
 end;
 
 procedure TTilingEncoder.Test;
