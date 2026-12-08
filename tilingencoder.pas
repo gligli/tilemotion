@@ -4572,9 +4572,9 @@ begin
   DitheringUseThomasKnoll := False;
   DitheringYliluoma2MixedColors := 4;
 
-  ShotTransMaxSecondsPerKF := 5.0;  // maximum seconds between keyframes
-  ShotTransMinSecondsPerKF := 0.25; // minimum seconds between keyframes
-  ShotTransCorrelLoThres := 0.75;   // interframe pearson correlation low limit
+  ShotTransMaxSecondsPerKF := 15.0; // maximum seconds between keyframes
+  ShotTransMinSecondsPerKF := 1.0;  // minimum seconds between keyframes
+  ShotTransCorrelLoThres := 0.8;    // interframe pearson correlation low limit
 end;
 
 procedure TTilingEncoder.Test;
