@@ -25,9 +25,9 @@ type
     weights: TCardinalDynArray;
     numberOfCentroids: Integer;
     miniBatchSize: Integer;
-    clusters: TIntegerDynArray;
+    FClusters: TIntegerDynArray;
     vX: array of UInt64;
-    centroids: TDCTDynArray;
+    FCentroids: TDCTDynArray;
     miniBatch: TIntegerDynArray;
     numberOfThreads: Cardinal;
     mtPool: TMTPool;
@@ -49,7 +49,10 @@ type
     constructor Create(const _images: TDCTDynArray; var _weights: TCardinalDynArray;
       _numberOfCentroids, _miniBatchSize: Integer; _numberOfThreads: Cardinal; _verbose: Boolean);
     destructor Destroy; override;
-    procedure Run(var _clusters: TIntegerDynArray);
+    procedure Run;
+
+    property Clusters: TIntegerDynArray read FClusters;
+    property Centroids: TDCTDynArray read FCentroids;
   end;
 
 implementation
@@ -66,9 +69,9 @@ begin
   numberOfThreads := _numberOfThreads;
   verbose := _verbose;
 
-  SetLength(clusters, Length(images));
-  for i := 0 to High(clusters) do
-    clusters[i] := Integer(-1);
+  SetLength(FClusters, Length(images));
+  for i := 0 to High(FClusters) do
+    FClusters[i] := Integer(-1);
 
   SetLength(vX, numberOfCentroids);
   for i := 0 to High(vX) do
@@ -153,10 +156,10 @@ var
   tempArray: TIntegerDynArray;
   i, count: Integer;
 begin
-  SetLength(tempArray, Length(clusters));
+  SetLength(tempArray, Length(FClusters));
   count := 0;
-  for i := 0 to High(clusters) do
-    if clusters[i] = cluster then
+  for i := 0 to High(FClusters) do
+    if FClusters[i] = cluster then
     begin
       tempArray[count] := i;
       Inc(count);
@@ -177,7 +180,7 @@ begin
   for i := 0 to High(miniBatch) do
   begin
     idx := miniBatch[i];
-    if clusters[idx] = cluster then
+    if FClusters[idx] = cluster then
     begin
       tempArray[count] := idx;
       Inc(count);
@@ -194,7 +197,7 @@ var
 
   procedure DoImage(Index: PtrInt; Data: Pointer);
   begin
-    imageDists[Index] := EuclideanDistance(images[Index], centroids[clusters[Index]]);
+    imageDists[Index] := EuclideanDistance(images[Index], centroids[FClusters[Index]]);
   end;
 
 begin
@@ -247,7 +250,7 @@ var
   nextCentroidIndex: Integer;
   chosen: TBooleanDynArray;
 begin
-  SetLength(centroids, numberOfCentroids);
+  SetLength(FCentroids, numberOfCentroids);
   SetLength(minDistances, Length(images));
   SetLength(chosen, Length(images));
 
@@ -292,7 +295,7 @@ procedure TParallelMiniBatchKMeans.AssignWholeDataset;
 
   procedure DoImg(Index: PtrInt; Data: Pointer);
   begin
-    clusters[Index] := IndexOfClosestCentroid(images[Index]);
+    FClusters[Index] := IndexOfClosestCentroid(images[Index]);
   end;
 
 begin
@@ -306,7 +309,7 @@ procedure TParallelMiniBatchKMeans.AssignmentStep;
     targetIdx: Integer;
   begin
     targetIdx := miniBatch[Index];
-    clusters[targetIdx] := IndexOfClosestCentroid(images[targetIdx]);
+    FClusters[targetIdx] := IndexOfClosestCentroid(images[targetIdx]);
   end;
 
 begin
@@ -339,12 +342,13 @@ begin
   mtPool.DoLocalProc(@DoCentroid, 0, High(centroids));
 end;
 
-procedure TParallelMiniBatchKMeans.Run(var _clusters: TIntegerDynArray);
+procedure TParallelMiniBatchKMeans.Run;
 var
-  iClus, iteration: Integer;
+  iteration: Integer;
   delta: Double;
   errorValue: Double;
   previousError: Double;
+  wasPositive: Boolean;
 begin
   InitFarthestFirst;
   AssignWholeDataset;
@@ -352,6 +356,7 @@ begin
   delta := Infinity;
   previousError := Infinity;
   iteration := 0;
+  wasPositive := False;
 
   while True do
   begin
@@ -368,6 +373,7 @@ begin
       delta := errorValue - previousError;
 
     previousError := errorValue;
+    wasPositive := wasPositive or (delta > 0.0);
 
     Inc(iteration);
 
@@ -375,7 +381,7 @@ begin
     if verbose then
       WriteLn;
 
-    if delta < cPSNRPrecision then
+    if (iteration > 100) and wasPositive and (delta < cPSNRPrecision) then
       Break;
   end;
 
@@ -385,10 +391,6 @@ begin
     WriteLn
   else
     WriteLn('Number of iterations: ', iteration:4);
-
-  SetLength(_clusters, Length(clusters));
-  for iClus := 0 to High(clusters) do
-    _clusters[iClus] := clusters[iClus];
 end;
 
 end.
