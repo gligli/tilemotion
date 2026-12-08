@@ -157,7 +157,6 @@ type
     procedure CopyPalPixels(const APalPixels: TByteDynArray); overload;
     procedure CopyRGBPixels(const ARGBPixels: TRGBPixels); overload;
     procedure CopyRGBPixels(const AFrameBuffer: TIntegerDynArray2; AY, AX: Integer); overload;
-    procedure BlendRGBPixels(const AFrameM1, AFrameM2: TIntegerDynArray2; AY, AX: Integer; AAlpha, AWeight: Integer);
     procedure BlitPalPixels(const AFrameBuffer: TIntegerDynArray2; const APalette: TIntegerDynArray; AVMirror, AHMirror: Boolean; AY, AX: Integer);
     procedure BlitRGBPixels(const AFrameBuffer: TIntegerDynArray2; AVMirror, AHMirror: Boolean; AY, AX: Integer);
     procedure ClearPalPixels;
@@ -185,11 +184,9 @@ type
     TileIdx: Integer; // 4
     PalIdx: Integer; // 4
     Error: Cardinal; // 4
-    Attrs: record case Boolean of // 3 * 1
-      False: (MotionX, MotionY: ShortInt; MotionBackBufferOffset: Byte);
-      True: (Alpha: Byte; Weight: ShortInt; BlendBackBufferOffset: Byte);
-    end;
-    Flags: set of (tmfVMirror, tmfPredicted, tmfBlended); // 1
+    MotionX, MotionY: ShortInt;
+    MotionBackBufferOffset: Byte;
+    Flags: set of (tmfVMirror, tmfPredicted); // 1
   end;
 
 {$if SizeOf(TTileMapItem) <> 16}
@@ -205,11 +202,9 @@ type
 
   TTileMapItemHelper = record helper for TTileMapItem
   private
-    function GetIsBlended: Boolean;
     function GetIsMotion: Boolean;
     function GetIsSmoothed: Boolean;
     function GetVMirror: Boolean;
-    procedure SetIsBlended(AValue: Boolean);
     procedure SetVMirror(AValue: Boolean);
     function GetIsPredicted: Boolean;
     procedure SetIsPredicted(AValue: Boolean);
@@ -218,7 +213,6 @@ type
 
     property IsPredicted: Boolean read GetIsPredicted write SetIsPredicted;
     property IsMotion: Boolean read GetIsMotion;
-    property IsBlended: Boolean read GetIsBlended write SetIsBlended;
     property IsSmoothed: Boolean read GetIsSmoothed;
     property VMirror: Boolean read GetVMirror write SetVMirror;
   end;
@@ -704,43 +698,22 @@ begin
   TileIdx := -1;
   PalIdx := -1;
   Error := High(Cardinal);
-  Attrs.MotionX := 0;
-  Attrs.MotionY := 0;
-  Attrs.MotionBackBufferOffset := 0;
+  MotionX := 0;
+  MotionY := 0;
+  MotionBackBufferOffset := 0;
   IsPredicted := False;
-  IsBlended := False;
   if not AKeepMirrors then
     Flags := [];
 end;
 
-function TTileMapItemHelper.GetIsBlended: Boolean;
-begin
-  Result := tmfBlended in Flags;
-end;
-
 function TTileMapItemHelper.GetIsMotion: Boolean;
 begin
-  Result := (tmfPredicted in Flags) and not (tmfBlended in Flags);
-end;
-
-function TTileMapItemHelper.GetIsSmoothed: Boolean;
-begin
-  Result := IsPredicted and
-    ((not IsBlended and (Attrs.MotionX = 0) and (Attrs.MotionY = 0) and (Attrs.MotionBackBufferOffset = 1)) or
-     (IsBlended and (Attrs.Alpha = 0) and (Attrs.Weight = 0) and (Attrs.BlendBackBufferOffset = 1)));
+  Result := tmfPredicted in Flags;
 end;
 
 function TTileMapItemHelper.GetVMirror: Boolean;
 begin
   Result := tmfVMirror in Flags;
-end;
-
-procedure TTileMapItemHelper.SetIsBlended(AValue: Boolean);
-begin
-  if AValue then
-    Flags += [tmfBlended]
-  else
-    Flags -= [tmfBlended];
 end;
 
 procedure TTileMapItemHelper.SetVMirror(AValue: Boolean);
@@ -749,6 +722,11 @@ begin
     Flags += [tmfVMirror]
   else
     Flags -= [tmfVMirror];
+end;
+
+function TTileMapItemHelper.GetIsSmoothed: Boolean;
+begin
+  Result := IsPredicted and ((MotionX = 0) and (MotionY = 0) and (MotionBackBufferOffset = 1));
 end;
 
 { TFastPortableNetworkGraphic }
@@ -994,23 +972,6 @@ begin
   for ty := 0 to cTileWidth - 1 do
   begin
     Move(AFrameBuffer[AY, AX], GetRGBPixelsPtr^[ty, 0], cTileWidth * SizeOf(Integer));
-    Inc(AY);
-  end;
-end;
-
-procedure TTileHelper.BlendRGBPixels(const AFrameM1, AFrameM2: TIntegerDynArray2; AY, AX: Integer; AAlpha,
-  AWeight: Integer);
-var
-  ty, tx: Integer;
-begin
-  for ty := 0 to cTileWidth - 1 do
-  begin
-    for tx := 0 to cTileWidth - 1 do
-    begin
-      RGBPixels[ty, tx] := BlendRGB(AFrameM1[AY, AX], AFrameM2[AY, AX], AAlpha, AWeight, CGTMBlendAlphaShift, CGTMBlendWeightBaseShift);
-      Inc(AX);
-    end;
-    Dec(AX, cTileWidth);
     Inc(AY);
   end;
 end;
@@ -1941,13 +1902,12 @@ begin
   if state.Error < ATMI^.Error then
   begin
     ATMI^.IsPredicted := True;
-    ATMI^.IsBlended := False;
     ATMI^.TileIdx := -1;
     ATMI^.PalIdx := -1;
     ATMI^.Error := state.Error;
-    ATMI^.Attrs.MotionY := state.Y - ADY;
-    ATMI^.Attrs.MotionX := state.X - ADX;
-    ATMI^.Attrs.MotionBackBufferOffset := ABackBufferOffset;
+    ATMI^.MotionY := state.Y - ADY;
+    ATMI^.MotionX := state.X - ADX;
+    ATMI^.MotionBackBufferOffset := ABackBufferOffset;
   end;
 end;
 
@@ -1999,12 +1959,11 @@ begin
   end;
 
   ATMI^.IsPredicted := True;
-  ATMI^.IsBlended := False;
   ATMI^.TileIdx := -1;
   ATMI^.PalIdx := -1;
   ATMI^.Error := PSNRToEuclidean(PSNRAcc / PSNRCnt);
-  ATMI^.Attrs.MotionY := bestY - ADY;
-  ATMI^.Attrs.MotionX := bestX - ADX;
+  ATMI^.MotionY := bestY - ADY;
+  ATMI^.MotionX := bestX - ADX;
 end;
 
 procedure TFrame.Predict(AMTPool: TMTPool; ARadius, ABackBufferOffset: Integer; ADCTBuffer: TDCTBuffer; AFrameBuffer: TFrameBuffer);
@@ -2236,10 +2195,10 @@ procedure TFrame.PredictedBlit(AMTPool: TMTPool; AFrameBuffer: TFrameBuffer);
 
   procedure DoBlit(AIndex: PtrInt; AData: Pointer);
   var
-    sy, sx, dx, dy, ty, tx: Integer;
+    sy, sx, dx, dy, ty: Integer;
     errCml: UInt64;
     TMI: PTileMapItem;
-    FrontBuf, BackBuf, M1Buf, M2Buf: TIntegerDynArray2;
+    FrontBuf, BackBuf: TIntegerDynArray2;
   begin
     errCml := 0;
 
@@ -2258,29 +2217,11 @@ procedure TFrame.PredictedBlit(AMTPool: TMTPool; AFrameBuffer: TFrameBuffer);
       begin
         // draw fb (motion predicted tile)
 
-        if TMI^.IsBlended then
+        BackBuf := AFrameBuffer.GetBuffer(-TMI^.MotionBackBufferOffset);
+        for ty := 0 to cTileWidth - 1 do
         begin
-          M1Buf := AFrameBuffer.GetBuffer(-TMI^.Attrs.BlendBackBufferOffset);
-          M2Buf := AFrameBuffer.GetBuffer(-TMI^.Attrs.BlendBackBufferOffset - 1);
-          for ty := 0 to cTileWidth - 1 do
-          begin
-            for tx := 0 to cTileWidth - 1 do
-            begin
-              FrontBuf[dy, dx] := BlendRGB(M1Buf[dy, dx], M2Buf[dy, dx], TMI^.Attrs.Alpha, TMI^.Attrs.Weight, CGTMBlendAlphaShift, CGTMBlendWeightBaseShift);
-              Inc(dx);
-            end;
-            Dec(dx, cTileWidth);
-            Inc(dy);
-          end;
-        end
-        else
-        begin
-          BackBuf := AFrameBuffer.GetBuffer(-TMI^.Attrs.MotionBackBufferOffset);
-          for ty := 0 to cTileWidth - 1 do
-          begin
-            Move(BackBuf[dy + TMI^.Attrs.MotionY, dx + TMI^.Attrs.MotionX], FrontBuf[dy, dx], cTileWidth * SizeOf(Integer));
-            Inc(dy);
-          end;
+          Move(BackBuf[dy + TMI^.MotionY, dx + TMI^.MotionX], FrontBuf[dy, dx], cTileWidth * SizeOf(Integer));
+          Inc(dy);
         end;
         Dec(dy, cTileWidth);
       end
@@ -4293,18 +4234,10 @@ begin
 
           if TMI^.IsPredicted then
           begin
-            if TMI^.IsBlended then
-              TempTile^.BlendRGBPixels(
-                FRenderFrameBuffer.GetBuffer(-TMI^.Attrs.BlendBackBufferOffset),
-                FRenderFrameBuffer.GetBuffer(-TMI^.Attrs.BlendBackBufferOffset - 1),
-                sy shl cTileWidthBits,
-                sx shl cTileWidthBits,
-                TMI^.Attrs.Alpha, TMI^.Attrs.Weight)
-            else
-              TempTile^.CopyRGBPixels(
-                FRenderFrameBuffer.GetBuffer(-TMI^.Attrs.MotionBackBufferOffset),
-                (sy shl cTileWidthBits) + TMI^.Attrs.MotionY,
-                (sx shl cTileWidthBits) + TMI^.Attrs.MotionX);
+            TempTile^.CopyRGBPixels(
+              FRenderFrameBuffer.GetBuffer(-TMI^.MotionBackBufferOffset),
+              (sy shl cTileWidthBits) + TMI^.MotionY,
+              (sx shl cTileWidthBits) + TMI^.MotionX);
 
             DrawTile(FRenderFrameBuffer.GetBuffer, nil, TempTile, sy, sx, False, False, True)
           end
@@ -4378,32 +4311,12 @@ begin
                 (sx shl cTileWidthBits) - 3 + off, (sy shl cTileWidthBits) - 3 + off,
                 (sx shl cTileWidthBits) + 3 + off, (sy shl cTileWidthBits) + 3 + off);
             end
-            else if TMI^.IsBlended then
-            begin
-              if TMI^.Attrs.Alpha <> 0 then
-              begin
-                siz := TMI^.Attrs.Alpha + Abs(TMI^.Attrs.Weight);
-                col := Max(0, CDrawPredictBaseLuma - siz);
-                col := ToRGB($ff, $ff, col);
-              end
-              else
-              begin
-                siz := Abs(TMI^.Attrs.Weight) shl 1;
-                col := Max(0, CDrawPredictBaseLuma - siz);
-                col := ToRGB(col, $ff, col);
-              end;
-
-              canvas.Brush.Color := col;
-              canvas.FillRect(
-                (sx shl cTileWidthBits) - 2 + off, (sy shl cTileWidthBits) - 2 + off,
-                (sx shl cTileWidthBits) + 2 + off, (sy shl cTileWidthBits) + 2 + off);
-            end
             else if TMI^.IsMotion then
             begin
-              siz := Abs(TMI^.Attrs.MotionX) + Abs(TMI^.Attrs.MotionY);
+              siz := Abs(TMI^.MotionX) + Abs(TMI^.MotionY);
               col := Max(0, CDrawPredictBaseLuma - siz);
 
-              if TMI^.Attrs.MotionBackBufferOffset > 1 then
+              if TMI^.MotionBackBufferOffset > 1 then
                 col := ToRGB(col, col, $ff)
               else
                 col := ToRGB($ff, col, col);
@@ -4420,7 +4333,7 @@ begin
                 canvas.Pen.Color := col;
                 canvas.Line(
                   (sx shl cTileWidthBits) + off, (sy shl cTileWidthBits) + off,
-                  (sx shl cTileWidthBits) + TMI^.Attrs.MotionX + off, (sy shl cTileWidthBits) + TMI^.Attrs.MotionY + off);
+                  (sx shl cTileWidthBits) + TMI^.MotionX + off, (sy shl cTileWidthBits) + TMI^.MotionY + off);
               end;
             end;
           end;
@@ -5204,25 +5117,19 @@ var
     attrs: Word;
     isLongOffsets, isKeyFrameTile, isTile32, isPalTile: Boolean;
   begin
-    if TMI.IsBlended then
+    if TMI.IsMotion then
     begin
-      DoCmd(gtPredictedTileBlending8x8, TMI.Attrs.BlendBackBufferOffset - 1);
-      DoByte(PByte(@TMI.Attrs.Weight)^);
-      DoByte(TMI.Attrs.Alpha);
-    end
-    else if TMI.IsMotion then
-    begin
-      isLongOffsets := not InRange(TMI.Attrs.MotionX, -32, 31) or not InRange(TMI.Attrs.MotionY, -32, 31) or (TMI.Attrs.MotionBackBufferOffset > 1);
+      isLongOffsets := not InRange(TMI.MotionX, -32, 31) or not InRange(TMI.MotionY, -32, 31) or (TMI.MotionBackBufferOffset > 1);
 
       if isLongOffsets then
       begin
-        DoCmd(gtPredictedTileOffsets8x8, TMI.Attrs.MotionBackBufferOffset - 1);
-        DoByte(PByte(@TMI.Attrs.MotionX)^);
-        DoByte(PByte(@TMI.Attrs.MotionY)^);
+        DoCmd(gtPredictedTileOffsets8x8, TMI.MotionBackBufferOffset - 1);
+        DoByte(PByte(@TMI.MotionX)^);
+        DoByte(PByte(@TMI.MotionY)^);
       end
       else
       begin
-        attrs := (PByte(@TMI.Attrs.MotionX)^ and 63) or ((PByte(@TMI.Attrs.MotionY)^ and 63) shl 6);
+        attrs := (PByte(@TMI.MotionX)^ and 63) or ((PByte(@TMI.MotionY)^ and 63) shl 6);
 
         DoCmd(gtPredictedTileOffsets6x6, attrs);
       end;
