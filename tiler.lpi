@@ -1,13 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <CONFIG>
   <ProjectOptions>
-    <Version Value="12"/>
+    <Version Value="13"/>
     <PathDelim Value="\"/>
     <General>
       <Flags>
         <AlwaysBuild Value="True"/>
         <SaveFoldState Value="False"/>
-        <CompatibilityMode Value="True"/>
       </Flags>
       <SessionStorage Value="InProjectDir"/>
       <Title Value="tiler"/>
@@ -27,9 +26,9 @@
       <MinorVersionNr Value="1"/>
       <StringTable CompanyName="GliGli" FileDescription="Tilemotion video encoder" LegalCopyright="GNU GPL v3" ProductName="tilemotion"/>
     </VersionInfo>
-    <BuildModes Count="4">
-      <Item1 Name="Debug" Default="True"/>
-      <Item2 Name="Test">
+    <BuildModes>
+      <Item Name="Debug" Default="True"/>
+      <Item Name="Test">
         <CompilerOptions>
           <Version Value="11"/>
           <PathDelim Value="\"/>
@@ -75,8 +74,8 @@
             </CompilerMessages>
           </Other>
         </CompilerOptions>
-      </Item2>
-      <Item3 Name="ReleaseWPO Pass 1">
+      </Item>
+      <Item Name="ReleaseWPO Pass 1">
         <CompilerOptions>
           <Version Value="11"/>
           <PathDelim Value="\"/>
@@ -133,8 +132,8 @@
             </ExecuteAfter>
           </Other>
         </CompilerOptions>
-      </Item3>
-      <Item4 Name="ReleaseWPO Pass 2">
+      </Item>
+      <Item Name="ReleaseWPO Pass 2">
         <CompilerOptions>
           <Version Value="11"/>
           <PathDelim Value="\"/>
@@ -192,7 +191,7 @@
             </ExecuteAfter>
           </Other>
         </CompilerOptions>
-      </Item4>
+      </Item>
     </BuildModes>
     <PublishOptions>
       <Version Value="2"/>
@@ -202,60 +201,60 @@
         <LaunchingApplication PathPlusParams="C:\WINDOWS\system32\cmd.exe /K ${TargetCmdLine}"/>
       </local>
       <FormatVersion Value="2"/>
-      <Modes Count="1">
-        <Mode0 Name="default">
+      <Modes>
+        <Mode Name="default">
           <local>
             <LaunchingApplication PathPlusParams="C:\WINDOWS\system32\cmd.exe /K ${TargetCmdLine}"/>
           </local>
-        </Mode0>
+        </Mode>
       </Modes>
     </RunParams>
-    <RequiredPackages Count="1">
-      <Item1>
+    <RequiredPackages>
+      <Item>
         <PackageName Value="LCL"/>
-      </Item1>
+      </Item>
     </RequiredPackages>
-    <Units Count="9">
-      <Unit0>
+    <Units>
+      <Unit>
         <Filename Value="tiler.lpr"/>
         <IsPartOfProject Value="True"/>
-      </Unit0>
-      <Unit1>
+      </Unit>
+      <Unit>
         <Filename Value="main.pas"/>
         <IsPartOfProject Value="True"/>
         <ComponentName Value="MainForm"/>
         <HasResources Value="True"/>
         <ResourceBaseClass Value="Form"/>
-      </Unit1>
-      <Unit2>
+      </Unit>
+      <Unit>
         <Filename Value="extern.pas"/>
         <IsPartOfProject Value="True"/>
-      </Unit2>
-      <Unit3>
+      </Unit>
+      <Unit>
         <Filename Value="tilingencoder.pas"/>
         <IsPartOfProject Value="True"/>
-      </Unit3>
-      <Unit4>
+      </Unit>
+      <Unit>
         <Filename Value="utils.pas"/>
         <IsPartOfProject Value="True"/>
-      </Unit4>
-      <Unit5>
+      </Unit>
+      <Unit>
         <Filename Value="powell.pas"/>
         <IsPartOfProject Value="True"/>
-      </Unit5>
-      <Unit6>
+      </Unit>
+      <Unit>
         <Filename Value="mtpool.pas"/>
         <IsPartOfProject Value="True"/>
-      </Unit6>
-      <Unit7>
+      </Unit>
+      <Unit>
         <Filename Value="mywritejpeg.pas"/>
         <IsPartOfProject Value="True"/>
-      </Unit7>
-      <Unit8>
+      </Unit>
+      <Unit>
         <Filename Value="parallelminibatchkmeans.pas"/>
         <IsPartOfProject Value="True"/>
         <UnitName Value="ParallelMiniBatchKMeans"/>
-      </Unit8>
+      </Unit>
     </Units>
   </ProjectOptions>
   <CompilerOptions>
@@ -308,16 +307,16 @@
     </Other>
   </CompilerOptions>
   <Debugging>
-    <Exceptions Count="3">
-      <Item1>
+    <Exceptions>
+      <Item>
         <Name Value="EAbort"/>
-      </Item1>
-      <Item2>
+      </Item>
+      <Item>
         <Name Value="ECodetoolError"/>
-      </Item2>
-      <Item3>
+      </Item>
+      <Item>
         <Name Value="EFOpenError"/>
-      </Item3>
+      </Item>
     </Exceptions>
   </Debugging>
 </CONFIG>
