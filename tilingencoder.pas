@@ -19,7 +19,7 @@ type
   TPsyVisMode = (pvsDCT, pvsWeightedDCT, pvsWavelets_Legacy, pvsSpeDCT, pvsWeightedSpeDCT, pvsPSNRHVS);
 
 const
-  cEncoderStepLen: array[TEncoderStep] of Integer = ({esAll} -1, {esLoad} 5, {esPredict} 1, {esReduce} 3, {esPreparePalettes} 2, {esDither} 2, {esReindex1} 3, {esReconstruct} 2, {esReindex2} 3, {esSave} 1);
+  cEncoderStepLen: array[TEncoderStep] of Integer = ({esAll} -1, {esLoad} 5, {esPredict} 1, {esReduce} 3, {esPreparePalettes} 4, {esDither} 2, {esReindex1} 3, {esReconstruct} 2, {esReindex2} 3, {esSave} 1);
 
 type
   // GliGli's TileMotion header structs and commands
@@ -370,6 +370,7 @@ type
     procedure QuantizeUsingYakmo(APalIdx, AColorCount: Integer);
     procedure QuantizePosterizerBased(APalIdx, APosterizeBpc: Integer);
     procedure DoQuantization(APalIdx: Integer);
+    procedure MakeShadowPalettes;
 
     procedure LogPSNR;
 
@@ -536,6 +537,9 @@ type
 
     procedure PrepareReconstruct(AKFIdx: Integer);
     procedure FinishReconstruct;
+
+    function MinimizeOP(const x: TDoubleDynArray; data: Pointer): Double;
+    procedure OptimizePalettes;
 
     procedure ReindexTiles(OnRGBPixels: Boolean);
     procedure MakeTilesUnique(OnRGBPixels: Boolean);
@@ -1233,7 +1237,7 @@ begin
 
   // sort entire palettes by use count
 
-  SetLength(Palettes, Encoder.PaletteCountSetting shl 1);
+  SetLength(Palettes, Encoder.PaletteCountSetting);
   SetLength(PalIdxLUT, Encoder.PaletteCountSetting);
 
   for palIdx := 0 to Encoder.PaletteCountSetting - 1 do
@@ -1525,8 +1529,8 @@ end;
 procedure TKeyFrame.DoQuantization(APalIdx: Integer);
 var
   DetailedPal: TDetailedPalette;
-  rr, gg, bb, col: Integer;
-  i: Integer;
+  col: Integer;
+  colIdx: Integer;
 begin
   DetailedPal := TDetailedPalette.Create;
   Palettes[APalIdx].DetailedPalette := DetailedPal;
@@ -1539,17 +1543,37 @@ begin
 
     DetailedPal.Sort(@CompareDetailedColorYSH);
 
-    SetLength(Palettes[APalIdx].PaletteRGB, 1 + DetailedPal.Count);
-    SetLength(Palettes[APalIdx + Encoder.PaletteCountSetting].PaletteRGB, 1 + DetailedPal.Count);
+    SetLength(Palettes[APalIdx].PaletteRGB, DetailedPal.Count);
 
-    Palettes[APalIdx].PaletteRGB[0] := cDitheringNullColor;
-    Palettes[APalIdx + Encoder.PaletteCountSetting].PaletteRGB[0] := cDitheringNullColor;
-
-    for i := 0 to DetailedPal.Count - 1 do
+    for colIdx := 0 to DetailedPal.Count - 1 do
     begin
-      col := DetailedPal[i]^.RGB;
+      col := DetailedPal[colIdx]^.RGB;
 
-      Palettes[APalIdx].PaletteRGB[i + 1] := col;
+      Palettes[APalIdx].PaletteRGB[colIdx] := col;
+
+      Dispose(DetailedPal[colIdx]);
+    end;
+
+  finally
+    DetailedPal.Free;
+    Palettes[APalIdx].DetailedPalette := nil;
+  end;
+end;
+
+procedure TKeyFrame.MakeShadowPalettes;
+var
+  palIdx, colIdx: Integer;
+  rr, gg, bb, col: Integer;
+begin
+  SetLength(Palettes, Encoder.PaletteCountSetting shl 1);
+
+  for palIdx := Encoder.PaletteCountSetting to High(Palettes) do
+  begin
+    SetLength(Palettes[palIdx].PaletteRGB, Length(Palettes[palIdx - Encoder.PaletteCountSetting].PaletteRGB));
+
+    for colIdx := 0 to High(Palettes[palIdx].PaletteRGB) do
+    begin
+      col := Palettes[palIdx - Encoder.PaletteCountSetting].PaletteRGB[colIdx];
 
       if col <> cDitheringNullColor then
       begin
@@ -1559,19 +1583,13 @@ begin
         gg := gg * cMDShadowLevel div cCompMaxValue;
         bb := bb * cMDShadowLevel div cCompMaxValue;
 
-        Palettes[APalIdx + Encoder.PaletteCountSetting].PaletteRGB[i + 1] := ToRGB(rr, gg, bb);
+        Palettes[palIdx].PaletteRGB[colIdx] := ToRGB(rr, gg, bb);
       end
       else
       begin
-        Palettes[APalIdx + Encoder.PaletteCountSetting].PaletteRGB[i + 1] := col;
+        Palettes[palIdx].PaletteRGB[colIdx] := col;
       end;
-
-      Dispose(DetailedPal[i]);
     end;
-
-  finally
-    DetailedPal.Free;
-    Palettes[APalIdx].DetailedPalette := nil;
   end;
 end;
 
@@ -2591,6 +2609,8 @@ procedure TTilingEncoder.PreparePalettes;
       FKeyFrames[AIndex].DoQuantization(palIdx);
   end;
 
+var
+  kfIdx: Integer;
 begin
   if Length(FFrames) = 0 then
     Exit;
@@ -2605,6 +2625,15 @@ begin
   TMTPool.DoStandaloneLocalProc(@DoQuant, 0, High(FKeyFrames), MaxThreadCount);
 
   ProgressRedraw(2, 'Quantization');
+
+  OptimizePalettes;
+
+  ProgressRedraw(3, 'OptimizePalettes');
+
+  for kfIdx := 0 to High(FKeyFrames) do
+    FKeyFrames[kfIdx].MakeShadowPalettes;
+
+  ProgressRedraw(4, 'MakeShadowPalettes');
 end;
 
 procedure TTilingEncoder.Dither;
@@ -3976,6 +4005,197 @@ begin
 
     WriteLn('KF: ', FKeyFrames[kfIdx].StartFrame:8, ' (', kfIdx:3, ') FCnt: ', FKeyFrames[kfIdx].FrameCount:3, ' Reason: ', Copy(GetEnumName(TypeInfo(TKeyFrameReason), Ord(FKeyFrames[kfIdx].Reason)), 4));
   end;
+end;
+
+type
+  TMinimizeOPData = record
+    CurKFIdx: Integer;
+    CurPalIdx: Integer;
+    MeanR, MeanG, MeanB: Int64;
+    PalR, PalG, PalB: array[0 .. Sqr(cTileWidth) - 1] of Int64;
+    InnerPerm: TIndexWeightList;
+    NewPal: TIntegerDynArray3;
+  end;
+
+
+function ComparePerms(const Item1,Item2:PIndexWeight):Integer;
+begin
+  Result := CompareValue(Item1^.Weight * 1000.0 + Item1^.Index, Item2^.Weight * 1000.0 + Item2^.Index);
+end;
+
+function TTilingEncoder.MinimizeOP(const x: TDoubleDynArray; data: Pointer): Double;
+var
+  PData: ^TMinimizeOPData absolute data;
+  StdDevR, StdDevG, StdDevB: UInt64;
+  colIdx, col: Integer;
+  r, g, b: Byte;
+begin
+  // from rank to palette
+
+  PData^.InnerPerm[0]^.Index := 0;
+  PData^.InnerPerm[0]^.Weight := 0.0;
+  for colIdx := 1 to FPaletteSize - 1 do
+  begin
+    PData^.InnerPerm[colIdx]^.Index := colIdx;
+    PData^.InnerPerm[colIdx]^.Weight := x[colIdx - 1];
+  end;
+
+  PData^.InnerPerm.Sort(@ComparePerms);
+
+  // try to maximize accumulated palette standard deviation
+  // rationale: the less samey it is, the better the colors pair with each other across palette
+
+  StdDevR := 0;
+  StdDevG := 0;
+  StdDevB := 0;
+  for colIdx := 0 to FPaletteSize - 1 do
+  begin
+    col := FKeyFrames[PData^.CurKFIdx].Palettes[PData^.CurPalIdx].PaletteRGB[PData^.InnerPerm[colIdx]^.Index];
+    FromRGB(col, r, g, b);
+
+    PData^.NewPal[PData^.CurKFIdx, PData^.CurPalIdx, colIdx] := col;
+
+    StdDevR += Sqr(PData^.PalR[colIdx] + r - PData^.MeanR);
+    StdDevG += Sqr(PData^.PalG[colIdx] + g - PData^.MeanG);
+    StdDevB += Sqr(PData^.PalB[colIdx] + b - PData^.MeanB);
+  end;
+
+  Result := (cRedMul * Sqrt(StdDevR / FPaletteSize) +
+             cGreenMul * Sqrt(StdDevG / FPaletteSize) +
+             cBlueMul * Sqrt(StdDevB / FPaletteSize)) / cLumaDiv;
+
+  Result := -Result;
+end;
+
+procedure TTilingEncoder.OptimizePalettes;
+var
+  f: TDoubleDynArray;
+  MeanR, MeanG, MeanB: Int64;
+  NewPal: TIntegerDynArray3;
+
+  procedure DoPal(AIndex: PtrInt; AData: Pointer);
+  var
+    Data: TMinimizeOPData;
+    x: TDoubleDynArray;
+    kfIdx, palIdx, colIdx: Integer;
+    iw: PIndexWeight;
+    r, g, b: Byte;
+  begin
+    SetLength(x, FPaletteSize - 1);
+    for colIdx := 1 to FPaletteSize - 1 do
+      x[colIdx - 1] := colIdx;
+
+    Data.MeanR := MeanR;
+    Data.MeanG := MeanG;
+    Data.MeanB := MeanB;
+    Data.NewPal := NewPal;
+
+    DivMod(AIndex, FPaletteCountSetting, Data.CurKFIdx, Data.CurPalIdx);
+
+    Data.InnerPerm := TIndexWeightList.Create;
+    for colIdx := 0 to FPaletteSize - 1 do
+    begin
+      New(iw);
+      Data.InnerPerm.Add(iw);
+    end;
+    try
+
+    // accumulate the whole palette except the one that will be permutated
+
+    FillQWord(Data.PalR[0], FPaletteSize, 0);
+    FillQWord(Data.PalG[0], FPaletteSize, 0);
+    FillQWord(Data.PalB[0], FPaletteSize, 0);
+
+    for kfIdx := 0 to High(FKeyFrames) do
+      for palIdx := 0 to FPaletteCountSetting - 1 do
+        if (kfIdx <> Data.CurKFIdx) or (palIdx <> Data.CurPalIdx) then
+        begin
+          for colIdx := 0 to FPaletteSize - 1 do
+          begin
+            FromRGB(FKeyFrames[kfIdx].Palettes[palIdx].PaletteRGB[colIdx], r, g, b);
+
+            Data.PalR[colIdx] += r;
+            Data.PalG[colIdx] += g;
+            Data.PalB[colIdx] += b;
+          end;
+        end;
+
+    // use Powell's method to try permutations in the current palette
+
+    PowellMinimize(@MinimizeOP, x, FPaletteSize * cInvPhi, 0.0, 0.0, MaxInt, @Data);
+
+    f[AIndex] := -MinimizeOP(x, @Data);
+
+    finally
+      for colIdx := 0 to FPaletteSize - 1 do
+        Dispose(Data.InnerPerm[colIdx]);
+      Data.InnerPerm.Free;
+    end;
+  end;
+
+var
+  kfIdx, palIdx, colIdx, iteration: Integer;
+  fSum, prevFSum: Double;
+  r, g, b: Byte;
+  MTPool: TMTPool;
+begin
+  SetLength(f, Length(FKeyFrames) * FPaletteCountSetting);
+  SetLength(NewPal, Length(FKeyFrames), FPaletteCountSetting, FPaletteSize);
+
+  // mean of all palette colors
+
+  MeanR := 0;
+  MeanG := 0;
+  MeanB := 0;
+
+  for kfIdx := 0 to High(FKeyFrames) do
+    for palIdx := 0 to FPaletteCountSetting - 1 do
+      for colIdx := 0 to FPaletteSize - 1 do
+      begin
+        FromRGB(FKeyFrames[kfIdx].Palettes[palIdx].PaletteRGB[colIdx], r, g, b);
+
+        MeanR += r;
+        MeanG += g;
+        MeanB += b;
+      end;
+
+  MeanR := MeanR div FPaletteSize;
+  MeanG := MeanG div FPaletteSize;
+  MeanB := MeanB div FPaletteSize;
+
+  iteration := 0;
+  prevFSum := 0;
+  fSum := 0;
+
+  // stepwise algorithm (each palette being optimized alone, needs iterations to attain global optimum)
+
+  MTPool := TMTPool.Create(MaxThreadCount);
+  try
+    repeat
+      prevFSum := max(fSum, prevFSum);
+      Inc(iteration);
+
+      MTPool.DoLocalProc(@DoPal, 0, Length(FKeyFrames) * FPaletteCountSetting - 1);
+
+      fSum := 0;
+      for kfIdx := 0 to High(FKeyFrames) do
+        for palIdx := 0 to FPaletteCountSetting - 1 do
+        begin
+          fSum += f[kfIdx * FPaletteCountSetting + palIdx];
+
+          for colIdx := 0 to FPaletteSize - 1 do
+            FKeyFrames[kfIdx].Palettes[palIdx].PaletteRGB[colIdx] := NewPal[kfIdx, palIdx, colIdx];
+        end;
+      fSum /= Length(FKeyFrames) * FPaletteCountSetting;
+
+      //WriteLn(iteration:4,fSum:16:3);
+
+    until fSum <= prevFSum;
+  finally
+    MTPool.Free;
+  end;
+
+  WriteLn('OptimizePalettes: ', iteration, ' iterations');
 end;
 
 procedure TTilingEncoder.ClearAll(AKeepFrames: Boolean);
