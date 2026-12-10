@@ -344,7 +344,6 @@ type
 
     procedure LoadFromImage(AImageWidth, AImageHeight: Integer; AImage: PInteger);
     procedure PrepareDCTs(AMTPool: TMTPool; const ADCTs: TDCTDynArray2; const ABuffer: TByteDynArray2);
-    procedure IntraReduce(ATargetTileCount: Integer);
     procedure Predict(AMTPool: TMTPool;ARadius, ABackBufferOffset: Integer; ADCTBuffer: TDCTBuffer; AFrameBuffer: TFrameBuffer);
     procedure Reconstruct(AMTPool: TMTPool;ARadius: Integer; AFrameBuffer: TFrameBuffer);
     procedure PredictedBlit(AMTPool: TMTPool; AFrameBuffer: TFrameBuffer);
@@ -2083,102 +2082,6 @@ begin
     WaitForSingleObject(Encoder.FFrames[Index - Encoder.MaxThreadCount].LoadFromImageFinishedEvent, INFINITE);
 
   TThread.ExecuteInThread(@DoAsyncLoadFromImage, Self);
-end;
-
-procedure TFrame.IntraReduce(ATargetTileCount: Integer);
-var
-  YakmoDataset: TDoubleDynArray2;
-
-  procedure DoDCT(AIndex: PtrInt; AData: Pointer);
-  var
-    Tile: PTile;
-  begin
-    Tile := FrameTiles[AIndex];
-    Assert(Tile^.Active);
-
-    Encoder.ComputeTilePsyVisFeatures(Tile^, pvsPSNRHVS, False, False, False, False, cColorCpns, nil, @YakmoDataset[AIndex, 0]);
-  end;
-
-var
-  nbTiles, DSLen, sy, sx, iDS, iCluster, iDCT: Integer;
-
-  Tile: PTile;
-  TMI: PTileMapItem;
-  Yakmo: PYakmo;
-
-  DCTDouble: array[0 .. cTileDCTSize - 1] of Double;
-  YakmoCentroids: TDoubleDynArray2;
-  YakmoClusters: TIntegerDynArray;
-begin
-  AcquireFrameTiles;
-  try
-    DSLen := Encoder.FTileMapSize;
-
-    // compute frame tiles DCT
-
-    SetLength(YakmoDataset, DSLen, cTileDCTSize);
-    TMTPool.DoStandaloneLocalProc(@DoDCT, 0, DSLen - 1, Encoder.MaxThreadCount);
-
-    // reduce to TileCount tiles (use Yakmo KMeans)
-
-    DSLen := Length(YakmoDataset);
-    nbTiles := min(ATargetTileCount, DSLen);
-    SetLength(YakmoClusters, DSLen);
-    SetLength(YakmoCentroids, nbTiles, cTileDCTSize);
-
-    Yakmo := yakmo_create(nbTiles, 1, cYakmoMaxIterations, 1, 0, 0, 1);
-    try
-      yakmo_set_num_threads(Encoder.MaxThreadCount);
-
-      yakmo_load_train_data(Yakmo, Length(YakmoDataset), cTileDCTSize, PPDouble(@YakmoDataset[0]));
-      yakmo_train_on_data(Yakmo, @YakmoClusters[0]);
-      yakmo_get_centroids(Yakmo, PPDouble(@YakmoCentroids[0]));
-    finally
-      yakmo_destroy(Yakmo);
-    end;
-
-    // store centroid tiles
-
-    if Assigned(IntraReducedTiles) then
-      TTile.Array1DDispose(IntraReducedTiles);
-    IntraReducedTiles := TTile.Array1DNew(nbTiles, True, False);
-    SetLength(IntraReducedTileIndexes, Encoder.FTileMapHeight, Encoder.FTileMapWidth);
-
-    for iCluster := 0 to High(YakmoCentroids) do
-    begin
-      Tile := IntraReducedTiles[iCluster];
-
-      Tile^.Active := True;
-      for iDS := 0 to High(YakmoClusters) do
-        if YakmoClusters[iDS] = iCluster then
-          Inc(Tile^.UseCount);
-
-      for iDCT := 0 to cTileDCTSize - 1 do
-        DCTDouble[iDCT] := NanDef(YakmoCentroids[iCluster, iDCT], 0.0);
-
-      Encoder.ComputeInvTilePsyVisFeatures(DCTDouble, pvsPSNRHVS, False, cColorCpns, Tile^);
-    end;
-
-    // update tilemap / tile indexes
-
-    iDS := 0;
-    for sy := 0 to Encoder.FTileMapHeight - 1 do
-      for sx := 0 to Encoder.FTileMapWidth - 1 do
-      begin
-        TMI := @TileMap[sy, sx];
-        iCluster := YakmoClusters[iDS];
-
-        IntraReducedTileIndexes[sy, sx] := iCluster;
-
-        TMI^.IsPredicted := False;
-
-        Inc(iDS);
-      end;
-
-    WriteLn('KF: ', Index:8, ', TileCount: ', Length(IntraReducedTiles):8, ' /', ATargetTileCount:8);
-  finally
-    ReleaseFrameTiles;
-  end;
 end;
 
 procedure TFrame.PredictedBlit(AMTPool: TMTPool; AFrameBuffer: TFrameBuffer);
