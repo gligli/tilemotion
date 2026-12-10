@@ -4170,9 +4170,10 @@ const
   CDummyTilesColor = $303030;
   CDrawPredictBaseLuma = $d0;
 
-  procedure DrawRGBTile(const ABuffer: TIntegerDynArray2; const APal: TIntegerDynArray; ATilePtr: PTile; ASY, ASX: Integer; AHmirror, AVmirror, AForceActive: Boolean); inline;
+  procedure DrawRGBTile(const ABuffer: TIntegerDynArray2; const APal: TIntegerDynArray; ATilePtr: PTile; ASY, ASX: Integer; AHmirror, AVmirror, AForceActive: Boolean);
   var
     col, tx, ty, txm, tym: Integer;
+    colIdx: Byte;
     psl: PInteger;
   begin
     for ty := 0 to cTileWidth - 1 do
@@ -4193,7 +4194,11 @@ const
           if Assigned(APal) then
           begin
             if ATilePtr^.HasPalPixels then
-              col := APal[ATilePtr^.PalPixels[tym, txm]];
+            begin
+              colIdx := ATilePtr^.PalPixels[tym, txm];
+              if colIdx < Length(APal) then
+                col := APal[colIdx];
+            end;
           end
           else
           begin
@@ -4208,7 +4213,7 @@ const
     end;
   end;
 
-  procedure DrawPalTile(const ABuffer: TByteDynArray2; ATilePtr: PTile; ASY, ASX: Integer; AHmirror, AVmirror, AForceActive: Boolean); inline;
+  procedure DrawPalTile(const ABuffer: TByteDynArray2; ATilePtr: PTile; ASY, ASX: Integer; AHmirror, AVmirror, AForceActive: Boolean);
   var
     tx, ty, txm, tym: Integer;
     col: Byte;
@@ -4283,7 +4288,7 @@ const
     end;
   end;
 
-  procedure BlitBuffer(const ABuffer: TIntegerDynArray2; ABitmap: PInteger; ASY, ASX, ABitmapStride: Integer); inline;
+  procedure BlitBuffer(const ABuffer: TIntegerDynArray2; ABitmap: PInteger; ASY, ASX, ABitmapStride: Integer);
   var
     by, bx, col: Integer;
     r, g, b: Byte;
@@ -4323,7 +4328,7 @@ const
     end;
   end;
 
-  procedure BlitPalBuffer(Frame: TFrame; const ABuffer: TByteDynArray2; ABitmap: PInteger; ABitmapStride: Integer); inline;
+  procedure BlitPalBuffer(Frame: TFrame; const ABuffer: TByteDynArray2; ABitmap: PInteger; ABitmapStride: Integer);
   var
     by, bx, col: Integer;
     r, g, b, idx: Byte;
@@ -4484,6 +4489,7 @@ begin
                 begin
                   DrawDummyRGBTile(TempBuf, 0, 0);
                   DrawDummyPalTile(FRenderFrameBuffer.GetBuffer, sy, sx);
+                  BlitBuffer(TempBuf, pFB, sy, sx, FOutputBitmap.Width);
                   Continue;
                 end;
                 pal := Frame.PKeyFrame.Palettes[TMI^.PalIdx].PaletteRGB;
@@ -4494,6 +4500,7 @@ begin
                 begin
                   DrawDummyRGBTile(TempBuf, 0, 0);
                   DrawDummyPalTile(FRenderFrameBuffer.GetBuffer, sy, sx);
+                  BlitBuffer(TempBuf, pFB, sy, sx, FOutputBitmap.Width);
                   Continue;
                 end;
                 pal := Frame.PKeyFrame.Palettes[FRenderPaletteIndex].PaletteRGB;
