@@ -19,7 +19,7 @@ type
   TPsyVisMode = (pvsDCT, pvsWeightedDCT, pvsWavelets_Legacy, pvsSpeDCT, pvsWeightedSpeDCT, pvsPSNRHVS);
 
 const
-  cEncoderStepLen: array[TEncoderStep] of Integer = ({esAll} -1, {esLoad} 5, {esPredict} 1, {esReduce} 3, {esPreparePalettes} 4, {esDither} 2, {esReindex1} 3, {esReconstruct} 2, {esReindex2} 3, {esSave} 1);
+  cEncoderStepLen: array[TEncoderStep] of Integer = ({esAll} -1, {esLoad} 5, {esPredict} 1, {esReduce} 3, {esPreparePalettes} 4, {esDither} 3, {esReindex1} 3, {esReconstruct} 2, {esReindex2} 3, {esSave} 1);
 
 type
   // GliGli's TileMotion header structs and commands
@@ -2578,7 +2578,7 @@ begin
 
   ProgressRedraw(0, '', esDither);
 
-  SetLength(TileKFCnt, Length(FTiles), Length(FKeyFrames), FPaletteCountSetting);
+  SetLength(TileKFCnt, Length(FTiles), Length(FKeyFrames), PaletteCount);
   for iFrm := 0 to High(FFrames) do
   begin
     Frame := FFrames[iFrm];
@@ -2588,7 +2588,8 @@ begin
       begin
         TMI := @Frame.TileMap[sy, sx];
 
-        Inc(TileKFCnt[TMI^.TileIdx, Frame.PKeyFrame.Index, TMI^.PalIdx mod FPaletteCountSetting]);
+        if (TMI^.TileIdx > 0) and (TMI^.PalIdx > 0) then
+          Inc(TileKFCnt[TMI^.TileIdx, Frame.PKeyFrame.Index, TMI^.PalIdx]);
       end;
   end;
 
@@ -2598,7 +2599,7 @@ begin
     bestKFIdx := -1;
     best := -1;
     for iKF := 0 to High(FKeyFrames) do
-      for iPal := 0 to FPaletteCountSetting - 1 do
+      for iPal := 0 to PaletteCount - 1 do
       if TileKFCnt[iTile, iKF, iPal] > best then
       begin
         best := TileKFCnt[iTile, iKF, iPal];
@@ -2705,7 +2706,7 @@ begin
 
     Write('':40, #13);
 
-    MBKM := TParallelMiniBatchKMeans.Create(Dataset, Weights, tileCount, FTileMapSize, MaxThreadCount, False);
+    MBKM := TParallelMiniBatchKMeans.Create(Dataset, Weights, tileCount, max(tileCount, FTileMapSize), MaxThreadCount, False);
     try
       MBKM.Run;
 
@@ -4238,7 +4239,29 @@ const
     end;
   end;
 
-  procedure DrawDummyTile(const ABuffer: TByteDynArray2; ASY, ASX: Integer; AColor: Byte = High(Byte));
+  procedure DrawDummyRGBTile(const ABuffer: TIntegerDynArray2; ASY, ASX: Integer; AColor: Integer = CDummyTilesColor);
+  const
+    cTileData: array[0..7] of Byte = ($81, $42, $24, $18, $18, $24, $42, $81);
+  var
+    d: Byte;
+    tx, ty: Integer;
+    psl: PInteger;
+  begin
+    for ty := 0 to cTileWidth - 1 do
+    begin
+      psl := @ABuffer[(ASY shl cTileWidthBits) + ty, ASX shl cTileWidthBits];
+      d := cTileData[ty];
+
+      for tx := 0 to cTileWidth - 1 do
+      begin
+        psl^ := IfThen(d and 1 <> 0, AColor, $000000);
+        Inc(psl);
+        d := d shr 1;
+      end;
+    end;
+  end;
+
+  procedure DrawDummyPalTile(const ABuffer: TByteDynArray2; ASY, ASX: Integer; AColor: Byte = High(Byte));
   const
     cTileData: array[0..7] of Byte = ($81, $42, $24, $18, $18, $24, $42, $81);
   var
@@ -4444,62 +4467,71 @@ begin
       if Frame.Index = FRenderOuptutFrameIndex + 1 then
         FRenderFrameBuffer.AdvanceFrame;
 
-      for sy := 0 to FTileMapHeight - 1 do
-        for sx := 0 to FTileMapWidth - 1 do
-        begin
-          TMI := @Frame.TileMap[sy, sx];
+      FOutputBitmap.BeginUpdate;
+      try
+        pFB := PInteger(FOutputBitmap.RawImage.Data);
 
-          if TMI^.IsPredicted then
+        for sy := 0 to FTileMapHeight - 1 do
+          for sx := 0 to FTileMapWidth - 1 do
           begin
-            TempTile^.CopyPalPixels(
-              FRenderFrameBuffer.GetBuffer(-TMI^.MotionBackBufferOffset),
-              (sy shl cTileWidthBits) + TMI^.MotionY,
-              (sx shl cTileWidthBits) + TMI^.MotionX);
+            TMI := @Frame.TileMap[sy, sx];
 
-            DrawPalTile(FRenderFrameBuffer.GetBuffer, TempTile, sy, sx, False, False, True)
-          end
-          else if InRange(TMI^.TileIdx, 0, High(Tiles)) then
-          begin
-            tilePtr := FTiles[TMI^.TileIdx];
-
+            pal := nil;
             if FRenderOutputDithered then
               if FRenderPaletteIndex < 0 then
               begin
                 if not InRange(TMI^.PalIdx, 0, High(Frame.PKeyFrame.Palettes)) then
                 begin
-                  DrawDummyTile(FRenderFrameBuffer.GetBuffer, sy, sx);
+                  DrawDummyRGBTile(TempBuf, 0, 0);
+                  DrawDummyPalTile(FRenderFrameBuffer.GetBuffer, sy, sx);
                   Continue;
                 end;
+                pal := Frame.PKeyFrame.Palettes[TMI^.PalIdx].PaletteRGB;
               end
               else
               begin
                 if FRenderPaletteIndex <> TMI^.PalIdx then
                 begin
-                  DrawDummyTile(FRenderFrameBuffer.GetBuffer, sy, sx);
+                  DrawDummyRGBTile(TempBuf, 0, 0);
+                  DrawDummyPalTile(FRenderFrameBuffer.GetBuffer, sy, sx);
                   Continue;
                 end;
+                pal := Frame.PKeyFrame.Palettes[FRenderPaletteIndex].PaletteRGB;
               end;
 
-            vmir := TMI^.VMirror;
-
-            if not FRenderMirrored then
+            if TMI^.IsPredicted then
             begin
-              vmir := False;
+              TempTile^.CopyPalPixels(
+                FRenderFrameBuffer.GetBuffer(-TMI^.MotionBackBufferOffset),
+                (sy shl cTileWidthBits) + TMI^.MotionY,
+                (sx shl cTileWidthBits) + TMI^.MotionX);
+
+              DrawRGBTile(TempBuf, pal, TempTile, 0, 0, False, False, True);
+              DrawPalTile(FRenderFrameBuffer.GetBuffer, TempTile, sy, sx, False, False, True);
+            end
+            else if InRange(TMI^.TileIdx, 0, High(Tiles)) then
+            begin
+              tilePtr := FTiles[TMI^.TileIdx];
+
+              vmir := TMI^.VMirror;
+
+              if not FRenderMirrored then
+              begin
+                vmir := False;
+              end;
+
+              DrawRGBTile(TempBuf, pal, tilePtr, 0, 0, False, vmir, False);
+              DrawPalTile(FRenderFrameBuffer.GetBuffer, tilePtr, sy, sx, False, vmir, False);
+            end
+            else
+            begin
+              DrawDummyRGBTile(TempBuf, 0, 0);
+              DrawDummyPalTile(FRenderFrameBuffer.GetBuffer, sy, sx);
             end;
 
-            DrawPalTile(FRenderFrameBuffer.GetBuffer, tilePtr, sy, sx, False, vmir, False);
-          end
-          else
-          begin
-            DrawDummyTile(FRenderFrameBuffer.GetBuffer, sy, sx);
+            BlitBuffer(TempBuf, pFB, sy, sx, FOutputBitmap.Width);
           end;
-        end;
 
-      FOutputBitmap.BeginUpdate;
-      try
-        pFB := PInteger(FOutputBitmap.RawImage.Data);
-
-        BlitPalBuffer(Frame, FRenderFrameBuffer.GetBuffer, pFB, FOutputBitmap.Width);
       finally
         FOutputBitmap.EndUpdate;
       end;
