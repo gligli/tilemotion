@@ -120,7 +120,7 @@ type
     UseCount: Cardinal;
     TmpIndex, MergeIndex, KFIndex: Integer;
     PalIdx: Integer;
-    Flags: set of (tfActive, tfHasRGBPixels, tfHasPalPixels, tfVMirror_Initial, tfShadowed);
+    Flags: set of (tfActive, tfHasRGBPixels, tfHasPalPixels, tfVMirror_Initial);
   end;
 
   { TTileHelper }
@@ -130,12 +130,10 @@ type
     function GetActive: Boolean;
     function GetHasPalPixels: Boolean;
     function GetHasRGBPixels: Boolean;
-    function GetShadowed: Boolean;
     function GetVMirror_Initial: Boolean;
     procedure SetActive(AValue: Boolean);
     procedure SetHasPalPixels(AValue: Boolean);
     procedure SetHasRGBPixels(AValue: Boolean);
-    procedure SetShadowed(AValue: Boolean);
     procedure SetVMirror_Initial(AValue: Boolean);
   public
     function GetRGBPixelsPtr: PRGBPixels;
@@ -174,7 +172,6 @@ type
     property HasRGBPixels: Boolean read GetHasRGBPixels write SetHasRGBPixels;
     property HasPalPixels: Boolean read GetHasPalPixels write SetHasPalPixels;
     property VMirror_Initial: Boolean read GetVMirror_Initial write SetVMirror_Initial;
-    property Shadowed: Boolean read GetShadowed write SetShadowed;
   end;
 
   { TTileMapItem }
@@ -185,7 +182,7 @@ type
     Error: Cardinal; // 4
     MotionX, MotionY: ShortInt;
     MotionBackBufferOffset: Byte;
-    Flags: set of (tmfVMirror, tmfPredicted); // 1
+    Flags: set of (tmfVMirror, tmfPredicted, tmfShadowed); // 1
   end;
 
 {$if SizeOf(TTileMapItem) <> 16}
@@ -203,7 +200,9 @@ type
   private
     function GetIsMotion: Boolean;
     function GetIsSmoothed: Boolean;
+    function GetShadowed: Boolean;
     function GetVMirror: Boolean;
+    procedure SetShadowed(AValue: Boolean);
     procedure SetVMirror(AValue: Boolean);
     function GetIsPredicted: Boolean;
     procedure SetIsPredicted(AValue: Boolean);
@@ -214,6 +213,7 @@ type
     property IsMotion: Boolean read GetIsMotion;
     property IsSmoothed: Boolean read GetIsSmoothed;
     property VMirror: Boolean read GetVMirror write SetVMirror;
+    property Shadowed: Boolean read GetShadowed write SetShadowed;
   end;
 
   { TTilingDataset }
@@ -717,6 +717,14 @@ begin
   Result := tmfVMirror in Flags;
 end;
 
+procedure TTileMapItemHelper.SetShadowed(AValue: Boolean);
+begin
+  if AValue then
+    Flags += [tmfShadowed]
+  else
+    Flags -= [tmfShadowed];
+end;
+
 procedure TTileMapItemHelper.SetVMirror(AValue: Boolean);
 begin
   if AValue then
@@ -728,6 +736,11 @@ end;
 function TTileMapItemHelper.GetIsSmoothed: Boolean;
 begin
   Result := IsPredicted and ((MotionX = 0) and (MotionY = 0) and (MotionBackBufferOffset = 1));
+end;
+
+function TTileMapItemHelper.GetShadowed: Boolean;
+begin
+  Result := tmfShadowed in Flags;
 end;
 
 { TFastPortableNetworkGraphic }
@@ -757,11 +770,6 @@ begin
   Result := tfHasRGBPixels in Flags;
 end;
 
-function TTileHelper.GetShadowed: Boolean;
-begin
-  Result := tfShadowed in Flags;
-end;
-
 function TTileHelper.GetVMirror_Initial: Boolean;
 begin
   Result := tfVMirror_Initial in Flags;
@@ -789,14 +797,6 @@ begin
     Flags += [tfHasRGBPixels]
   else
     Flags -= [tfHasRGBPixels];
-end;
-
-procedure TTileHelper.SetShadowed(AValue: Boolean);
-begin
-  if AValue then
-    Flags += [tfShadowed]
-  else
-    Flags -= [tfShadowed];
 end;
 
 procedure TTileHelper.SetVMirror_Initial(AValue: Boolean);
@@ -1103,7 +1103,6 @@ begin
   KFIndex := ATile.KFIndex;
   Active := ATile.Active;
   VMirror_Initial := ATile.VMirror_Initial;
-  Shadowed := ATile.Shadowed;
 
   if HasPalPixels and ATile.HasPalPixels then
     CopyPalPixels(ATile.GetPalPixelsPtr^);
@@ -1117,84 +1116,74 @@ procedure TKeyFrame.DoPalettization;
 var
   YakmoDSIdx: Integer;
   YakmoDataset: TDoubleDynArray2;
-  YakmoWeights: TCardinalDynArray;
 
-  procedure DoDCT(AIndex: Integer);
+  procedure DoDCT(ATile: PTile; var TMI: TTileMapItem);
   var
     iDCT, dsIdx, tx, ty: Integer;
     rr, gg, bb: Integer;
     burnAcc: Integer;
-    Tile, LocTile: PTile;
+    LocTile: PTile;
     CpnPixels: TCpnPixels;
     DCT: TDCT;
   begin
-    Tile := Encoder.Tiles[AIndex];
+    Assert(ATile^.Active);
 
-    if Tile^.KFIndex = Index then
-    begin
-      Assert(Tile^.Active);
+    LocTile := TTile.New(True, False);
+    try
+      LocTile^.CopyFrom(ATile^);
 
-      LocTile := TTile.New(True, False);
-      try
-        LocTile^.CopyFrom(Tile^);
+      dsIdx := InterLockedIncrement(YakmoDSIdx);
 
-        dsIdx := InterLockedIncrement(YakmoDSIdx);
+      burnAcc := 0;
+      for ty := 0 to cTileWidth - 1 do
+        for tx := 0 to cTileWidth - 1 do
+        begin
+          FromRGB(ATile^.RGBPixels[ty, tx], rr, gg, bb);
 
-        burnAcc := 0;
+          burnAcc += Max(0, rr * cCompMaxValue div cMDShadowLevel - cCompMaxValue);
+          burnAcc += Max(0, gg * cCompMaxValue div cMDShadowLevel - cCompMaxValue);
+          burnAcc += Max(0, bb * cCompMaxValue div cMDShadowLevel - cCompMaxValue);
+        end;
+
+      TMI.Shadowed := burnAcc <= cColorCpns;
+
+      if TMI.Shadowed then
         for ty := 0 to cTileWidth - 1 do
           for tx := 0 to cTileWidth - 1 do
           begin
-            FromRGB(Tile^.RGBPixels[ty, tx], rr, gg, bb);
+            FromRGB(LocTile^.RGBPixels[ty, tx], rr, gg, bb);
 
-            burnAcc += Max(0, rr * cCompMaxValue div cMDShadowLevel - cCompMaxValue);
-            burnAcc += Max(0, gg * cCompMaxValue div cMDShadowLevel - cCompMaxValue);
-            burnAcc += Max(0, bb * cCompMaxValue div cMDShadowLevel - cCompMaxValue);
+            rr := Min(cCompMaxValue, rr * cCompMaxValue div cMDShadowLevel);
+            gg := Min(cCompMaxValue, gg * cCompMaxValue div cMDShadowLevel);
+            bb := Min(cCompMaxValue, bb * cCompMaxValue div cMDShadowLevel);
+
+            LocTile^.RGBPixels[ty, tx] := ToRGB(rr, gg, bb);
           end;
 
-        Tile^.Shadowed := burnAcc <= cColorCpns;
+      Encoder.ConvertToCpnPixels(LocTile^, False, True, False, False, nil, CpnPixels);
+      Encoder.ComputeCpnPixelsPsyVisFeatures(CpnPixels, Encoder.DitheringMode, cColorCpns, @DCT[0]);
 
-        if Tile^.Shadowed then
-          for ty := 0 to cTileWidth - 1 do
-            for tx := 0 to cTileWidth - 1 do
-            begin
-              FromRGB(LocTile^.RGBPixels[ty, tx], rr, gg, bb);
-
-              rr := Min(cCompMaxValue, rr * cCompMaxValue div cMDShadowLevel);
-              gg := Min(cCompMaxValue, gg * cCompMaxValue div cMDShadowLevel);
-              bb := Min(cCompMaxValue, bb * cCompMaxValue div cMDShadowLevel);
-
-              LocTile^.RGBPixels[ty, tx] := ToRGB(rr, gg, bb);
-            end;
-
-        Encoder.ConvertToCpnPixels(LocTile^, False, True, False, False, nil, CpnPixels);
-        Encoder.ComputeCpnPixelsPsyVisFeatures(CpnPixels, Encoder.DitheringMode, cColorCpns, @DCT[0]);
-
-        for iDCT := 0 to cTileDCTSize - 1 do
-          YakmoDataset[dsIdx, iDCT] := DCT[iDCT];
-        YakmoWeights[dsIdx] := Tile^.UseCount;
-      finally
-        TTile.Dispose(LocTile);
-      end;
+      for iDCT := 0 to cTileDCTSize - 1 do
+        YakmoDataset[dsIdx, iDCT] := DCT[iDCT];
+    finally
+      TTile.Dispose(LocTile);
     end;
   end;
 
 var
-  DSLen, tIdx, di, palIdx, iFrm, sy, sx: Integer;
+  DSLen, di, palIdx, iFrm, iFT, sy, sx: Integer;
   Frame: TFrame;
-  Tile: PTile;
+  TMI: PTileMapItem;
 
   Yakmo: PYakmo;
 
   YakmoClusters: TIntegerDynArray;
   PalIdxLUT: TIntegerDynArray;
 begin
-  DSLen := 0;
-  for tIdx := 0 to High(Encoder.Tiles) do
-    Inc(DSLen, Ord(Encoder.Tiles[tIdx]^.KFIndex = Index));
+  DSLen := FrameCount * Encoder.FTileMapSize;
 
   // cluster by palette index
 
-  SetLength(YakmoWeights, DSLen);
   SetLength(YakmoClusters, DSLen);
 
   if DSLen > Encoder.PaletteCountSetting then
@@ -1202,15 +1191,30 @@ begin
     SetLength(YakmoDataset, DSLen, cTileDCTSize);
 
     YakmoDSIdx := -1;
-    for tIdx := 0 to High(Encoder.Tiles) do
-      DoDCT(tIdx);
+
+    for iFrm := StartFrame to EndFrame do
+    begin
+      Frame := Encoder.FFrames[iFrm];
+
+      Frame.AcquireFrameTiles;
+      try
+        for sy := 0 to Encoder.FTileMapHeight - 1 do
+          for sx := 0 to Encoder.FTileMapWidth - 1 do
+          begin
+            iFT := sy * Encoder.FTileMapWidth + sx;
+            DoDCT(Frame.FrameTiles[iFT], Frame.TileMap[sy, sx]);
+          end;
+      finally
+        Frame.ReleaseFrameTiles;
+      end;
+    end;
     Assert(YakmoDSIdx = DSLen - 1);
 
     if Encoder.PaletteCountSetting > 1 then
     begin
       Yakmo := yakmo_create(Encoder.PaletteCountSetting, 1, cYakmoMaxIterations, 1, 0, 0, 1);
       try
-        yakmo_load_train_data_weighted(Yakmo, DSLen, cTileDCTSize, PPDouble(@YakmoDataset[0]), @YakmoWeights[0]);
+        yakmo_load_train_data(Yakmo, DSLen, cTileDCTSize, PPDouble(@YakmoDataset[0]));
         yakmo_train_on_data(Yakmo, @YakmoClusters[0]);
       finally
         yakmo_destroy(Yakmo);
@@ -1219,19 +1223,8 @@ begin
   end
   else
   begin
-    YakmoDSIdx := -1;
-    for tIdx := 0 to High(Encoder.Tiles) do
-    begin
-      Tile := Encoder.Tiles[tIdx];
-
-      if Tile^.KFIndex = Index then
-      begin
-        Inc(YakmoDSIdx);
-        YakmoWeights[YakmoDSIdx] := Tile^.UseCount;
-        YakmoClusters[YakmoDSIdx] := YakmoDSIdx;
-      end;
-    end;
-    Assert(YakmoDSIdx = DSLen - 1);
+    for di := 0 to DSLen - 1 do
+      YakmoClusters[di] := di;
   end;
 
   // sort entire palettes by use count
@@ -1246,7 +1239,7 @@ begin
   end;
 
   for di := 0 to High(YakmoClusters) do
-    Inc(Palettes[YakmoClusters[di]].UseCount, YakmoWeights[di]);
+    Inc(Palettes[YakmoClusters[di]].UseCount);
 
   QuickSort(Palettes[0], 0, Encoder.PaletteCountSetting - 1, SizeOf(Palettes[0]), @ComparePaletteUseCount);
   for palIdx := 0 to Encoder.PaletteCountSetting - 1 do
@@ -1255,36 +1248,29 @@ begin
   // assign final palette indexes
 
   YakmoDSIdx := -1;
-  for tIdx := 0 to High(Encoder.Tiles) do
-  begin
-    Tile := Encoder.Tiles[tIdx];
-
-    if Tile^.KFIndex = Index then
-    begin
-      Assert(Tile^.Active);
-
-      Inc(YakmoDSIdx);
-
-      Tile^.PalIdx := PalIdxLUT[YakmoClusters[YakmoDSIdx]] + IfThen(Tile^.Shadowed, Encoder.PaletteCountSetting);
-    end;
-  end;
-  Assert(YakmoDSIdx = DSLen - 1);
-
   for iFrm := StartFrame to EndFrame do
   begin
     Frame := Encoder.FFrames[iFrm];
     for sy := 0 to Encoder.FTileMapHeight - 1 do
       for sx := 0 to Encoder.FTileMapWidth - 1 do
-        Frame.TileMap[sy, sx].PalIdx := Encoder.Tiles[Frame.TileMap[sy, sx].TileIdx]^.PalIdx;
+      begin
+        Inc(YakmoDSIdx);
+        TMI := @Frame.TileMap[sy, sx];
+
+        TMI^.PalIdx := PalIdxLUT[YakmoClusters[YakmoDSIdx]] + IfThen(TMI^.Shadowed, Encoder.PaletteCountSetting);
+      end;
   end;
+  Assert(YakmoDSIdx = DSLen - 1);
 end;
 
 procedure TKeyFrame.QuantizeUsingYakmo(APalIdx, AColorCount: Integer);
 const
   cFeatureCount = 3;
 var
-  i, j, di, ty, tx, tIdx, DSLen: Integer;
+  i, j, di, ty, tx, sy, sx, iFrm, DSLen: Integer;
   rr, gg, bb: Integer;
+  Frame: TFrame;
+  TMI: PTileMapItem;
   Tile: PTile;
   Dataset, Centroids: TDoubleDynArray2;
   Clusters: TIntegerDynArray;
@@ -1299,12 +1285,18 @@ begin
   DetailedPal.Clear;
 
   DSLen := 0;
-  for tIdx := 0 to High(Encoder.Tiles) do
+  for iFrm := StartFrame to EndFrame do
   begin
-    Tile := Encoder.Tiles[tIdx];
+    Frame := Encoder.FFrames[iFrm];
 
-    if Tile^.Active and (Tile^.KFIndex = Index) and (Tile^.PalIdx mod Encoder.FPaletteCountSetting = APalIdx) then
-      Inc(DSLen, sqr(cTileWidth));
+    for sy := 0 to Encoder.FTileMapHeight - 1 do
+      for sx := 0 to Encoder.FTileMapWidth - 1 do
+      begin
+        TMI := @Frame.TileMap[sy, sx];
+
+        if TMI^.PalIdx mod Encoder.FPaletteCountSetting = APalIdx then
+          Inc(DSLen, sqr(cTileWidth));
+      end;
   end;
 
   if DSLen <= 0 then
@@ -1319,28 +1311,43 @@ begin
   // build a dataset of RGB pixels
 
   di := 0;
-  for tIdx := 0 to High(Encoder.Tiles) do
+  for iFrm := StartFrame to EndFrame do
   begin
-    Tile := Encoder.Tiles[tIdx];
+    Frame := Encoder.FFrames[iFrm];
 
-    if Tile^.Active and (Tile^.KFIndex = Index) and (Tile^.PalIdx mod Encoder.FPaletteCountSetting = APalIdx) then
-      for ty := 0 to cTileWidth - 1 do
-        for tx := 0 to cTileWidth - 1 do
+    Frame.AcquireFrameTiles;
+    try
+      for sy := 0 to Encoder.FTileMapHeight - 1 do
+        for sx := 0 to Encoder.FTileMapWidth - 1 do
         begin
-          FromRGB(Tile^.RGBPixels[ty, tx], rr, gg, bb);
+          TMI := @Frame.TileMap[sy, sx];
 
-          if Tile^.Shadowed then
+          if TMI^.PalIdx mod Encoder.FPaletteCountSetting = APalIdx then
           begin
-            rr := Min(cCompMaxValue, rr * cCompMaxValue div cMDShadowLevel);
-            gg := Min(cCompMaxValue, gg * cCompMaxValue div cMDShadowLevel);
-            bb := Min(cCompMaxValue, bb * cCompMaxValue div cMDShadowLevel);
-          end;
+            Tile := Frame.FrameTiles[sy * Encoder.FTileMapWidth + sx];
 
-          Dataset[di, 0] := rr;
-          Dataset[di, 1] := gg;
-          Dataset[di, 2] := bb;
-          Inc(di);
+            for ty := 0 to cTileWidth - 1 do
+              for tx := 0 to cTileWidth - 1 do
+              begin
+                FromRGB(Tile^.RGBPixels[ty, tx], rr, gg, bb);
+
+                if TMI^.Shadowed then
+                begin
+                  rr := Min(cCompMaxValue, rr * cCompMaxValue div cMDShadowLevel);
+                  gg := Min(cCompMaxValue, gg * cCompMaxValue div cMDShadowLevel);
+                  bb := Min(cCompMaxValue, bb * cCompMaxValue div cMDShadowLevel);
+                end;
+
+                Dataset[di, 0] := rr;
+                Dataset[di, 1] := gg;
+                Dataset[di, 2] := bb;
+                Inc(di);
+              end;
+          end;
         end;
+    finally
+      Frame.ReleaseFrameTiles;
+    end;
   end;
   Assert(di = Length(Dataset));
 
@@ -2561,17 +2568,51 @@ procedure TTilingEncoder.Dither;
   end;
 
 var
-  kfIdx, palIdx: Integer;
+  iFrm, iKF, iPal, iTile, sy, sx, bestKFIdx, bestPalIdx, best: Integer;
+  Frame: TFrame;
+  TMI: PTileMapItem;
+  TileKFCnt: TIntegerDynArray3;
 begin
   if Length(FFrames) = 0 then
     Exit;
 
   ProgressRedraw(0, '', esDither);
 
+  SetLength(TileKFCnt, Length(FTiles), Length(FKeyFrames), FPaletteCountSetting);
+  for iFrm := 0 to High(FFrames) do
+  begin
+    Frame := FFrames[iFrm];
+
+    for sy := 0 to FTileMapHeight - 1 do
+      for sx := 0 to FTileMapWidth - 1 do
+      begin
+        TMI := @Frame.TileMap[sy, sx];
+
+        Inc(TileKFCnt[TMI^.TileIdx, Frame.PKeyFrame.Index, TMI^.PalIdx mod FPaletteCountSetting]);
+      end;
+  end;
+
+  for iTile := 0 to High(FTiles) do
+  begin
+    bestPalIdx := -1;
+    bestKFIdx := -1;
+    best := -1;
+    for iKF := 0 to High(FKeyFrames) do
+      for iPal := 0 to FPaletteCountSetting - 1 do
+      if TileKFCnt[iTile, iKF, iPal] > best then
+      begin
+        best := TileKFCnt[iTile, iKF, iPal];
+        bestKFIdx := iKF;
+        bestPalIdx := iPal;
+      end;
+    FTiles[iTile]^.KFIndex := bestKFIdx;
+    FTiles[iTile]^.PalIdx := bestPalIdx;
+  end;
+
   // build ditherers
-  for kfIdx := 0 to High(FKeyFrames) do
-    for palIdx := 0 to High(FKeyFrames[kfIdx].Palettes) do
-      PreparePlan(FKeyFrames[kfIdx].Palettes[palIdx].MixingPlan, FKeyFrames[kfIdx].Palettes[palIdx].PaletteRGB);
+  for iKF := 0 to High(FKeyFrames) do
+    for iPal := 0 to High(FKeyFrames[iKF].Palettes) do
+      PreparePlan(FKeyFrames[iKF].Palettes[iPal].MixingPlan, FKeyFrames[iKF].Palettes[iPal].PaletteRGB);
 
   ProgressRedraw(1, 'BuildDitherers');
 
