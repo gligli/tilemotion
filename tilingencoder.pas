@@ -306,6 +306,7 @@ type
 
     InterframeCorrelationData: TFloatDynArray;
     InterframeCorrelation: TFloat; // with previous frame
+    InterframeMSE: TFloat; // with previous frame
     InterframeCorrelationEvent: THandle;
     LoadFromImageFinishedEvent: THandle;
 
@@ -2206,6 +2207,7 @@ begin
 
     prevFrameICD := Encoder.FFrames[Index - 1].InterframeCorrelationData;
     InterframeCorrelation := Encoder.PearsonCorrelation(prevFrameICD, InterframeCorrelationData);
+    InterframeMSE := CompareEuclidean(@prevFrameICD[0], @InterframeCorrelationData[0], Length(prevFrameICD));
   end;
 
   // also handle tilemap H/V mirrors
@@ -2550,15 +2552,40 @@ procedure TTilingEncoder.Dither;
 
   procedure DoDither(AIndex: PtrInt; AData: Pointer);
   var
+    iPal, bestPal: Integer;
+    v, best: Cardinal;
     HMirror, VMirror: Boolean;
+    KF: TKeyFrame;
     Tile: PTile;
+    PlainDCT, DCT: TDCT;
   begin
     Tile := FTiles[AIndex];
 
     if not Tile^.Active then
       Exit;
 
-    DitherTile(Tile^, FKeyFrames[Tile^.KFIndex].Palettes[Tile^.PalIdx].MixingPlan);
+    KF := FKeyFrames[Tile^.KFIndex];
+
+    ComputeTilePsyVisFeatures(Tile^, pvsPSNRHVS, False, False, False, False, cColorCpns, nil, @PlainDCT[0]);
+
+    bestPal := -1;
+    best := High(Cardinal);
+    for iPal := 0 to High(KF.Palettes) do
+    begin
+      DitherTile(Tile^, KF.Palettes[iPal].MixingPlan);
+      ComputeTilePsyVisFeatures(Tile^, pvsPSNRHVS, True, False, False, False, cColorCpns, KF.Palettes[iPal].PaletteRGB, @DCT[0]);
+
+      v := CompareEuclideanDCTPtr_asm(@PlainDCT[0], @DCT[0]);
+
+      if v < best then
+      begin
+        best := v;
+        bestPal := iPal;
+      end;
+    end;
+
+    DitherTile(Tile^, KF.Palettes[bestPal].MixingPlan);
+    Tile^.PalIdx := bestPal;
 
     GetTileHVMirrorHeuristics(Tile^, True, HMirror, VMirror);
 
@@ -2568,17 +2595,17 @@ procedure TTilingEncoder.Dither;
   end;
 
 var
-  iFrm, iKF, iPal, iTile, sy, sx, bestKFIdx, bestPalIdx, best: Integer;
+  iFrm, iKF, iPal, iTile, sy, sx, bestKFIdx, best: Integer;
   Frame: TFrame;
   TMI: PTileMapItem;
-  TileKFCnt: TIntegerDynArray3;
+  TileKFCnt: TIntegerDynArray2;
 begin
   if Length(FFrames) = 0 then
     Exit;
 
   ProgressRedraw(0, '', esDither);
 
-  SetLength(TileKFCnt, Length(FTiles), Length(FKeyFrames), PaletteCount);
+  SetLength(TileKFCnt, Length(FTiles), Length(FKeyFrames));
   for iFrm := 0 to High(FFrames) do
   begin
     Frame := FFrames[iFrm];
@@ -2589,25 +2616,22 @@ begin
         TMI := @Frame.TileMap[sy, sx];
 
         if (TMI^.TileIdx > 0) and (TMI^.PalIdx > 0) then
-          Inc(TileKFCnt[TMI^.TileIdx, Frame.PKeyFrame.Index, TMI^.PalIdx]);
+          Inc(TileKFCnt[TMI^.TileIdx, Frame.PKeyFrame.Index]);
       end;
   end;
 
   for iTile := 0 to High(FTiles) do
   begin
-    bestPalIdx := -1;
     bestKFIdx := -1;
     best := -1;
     for iKF := 0 to High(FKeyFrames) do
       for iPal := 0 to PaletteCount - 1 do
-      if TileKFCnt[iTile, iKF, iPal] > best then
+      if TileKFCnt[iTile, iKF] > best then
       begin
-        best := TileKFCnt[iTile, iKF, iPal];
+        best := TileKFCnt[iTile, iKF];
         bestKFIdx := iKF;
-        bestPalIdx := iPal;
       end;
     FTiles[iTile]^.KFIndex := bestKFIdx;
-    FTiles[iTile]^.PalIdx := bestPalIdx;
   end;
 
   // build ditherers
@@ -2654,8 +2678,10 @@ begin
     begin
       Frame := FFrames[iFrm];
 
-      acc += 1.0 / max(0.1, Frame.InterframeCorrelation);
+      acc += Frame.InterframeMSE;
     end;
+
+    acc := EqualQualityTileCount(FTileMapSize * KF.FrameCount * Sqrt(DivDef(acc, KF.FrameCount - 1, acc)));
 
     KFWeight[iKF] := acc;
 
@@ -2693,7 +2719,7 @@ begin
         begin
           ConvertToCpnPixels(Frame.FrameTiles[iFT]^, False, False, False, False, nil, CpnPixels);
           ComputeCpnPixelsPsyVisFeatures(CpnPixels, pvsPSNRHVS, cColorCpns, Dataset[dsIdx]);
-          Weights[dsIdx] := IfThen(Frame.PKeyFrame.StartFrame = iFrm, Frame.PKeyFrame.FrameCount, 1);
+          Weights[dsIdx] := IfThen(Frame.PKeyFrame.StartFrame = iFrm, Ceil(Sqrt(Frame.PKeyFrame.FrameCount)), 1);
           Inc(dsIdx);
         end;
       finally
