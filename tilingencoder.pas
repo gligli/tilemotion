@@ -1504,7 +1504,7 @@ begin
 
     Inc(pbColCount);
 
-  until (uniqueColCount = Encoder.FPaletteSize) or (pbColCount >= Encoder.FPaletteSize shl 2);
+  until (uniqueColCount >= Encoder.FPaletteSize) or (pbColCount >= High(Byte));
 
   // call appropriate method
 
@@ -2669,9 +2669,10 @@ var
   iKF, iCentroid, iFrm, iFT, iDCT, tIdx, dsIdx, clusIdx, sy, sx, startTile, tileCount: Integer;
   acc, sumW: Double;
   Frame: TFrame;
-  Dataset: TDCTDynArray;
-  CpnPixels: TCpnPixels;
-  MBKM: TParallelMiniBatchKMeans;
+  Dataset: TDoubleDynArray2;
+  Centroids: TDoubleDynArray2;
+  Clusters: TIntegerDynArray;
+  Yakmo: PYakmo;
   Weights: TCardinalDynArray;
   DCT: array[0 .. cTileDCTSize - 1] of Double;
   KF: TKeyFrame;
@@ -2723,8 +2724,10 @@ begin
     tileCount := Max(1, Floor(FGlobalTilingTileCount * KFWeight[iKF]));
     WriteLn('KF: ', KF.StartFrame:8, ' FrameCount: ', KF.FrameCount:4, ' TileCount: ', tileCount:8);
 
-    SetLength(Dataset, KF.FrameCount * FTileMapSize);
+    SetLength(Dataset, KF.FrameCount * FTileMapSize, cTileDCTSize);
+    SetLength(Clusters, Length(Dataset));
     SetLength(Weights, Length(Dataset));
+    SetLength(Centroids, tileCount, cTileDCTSize);
 
     dsIdx := 0;
     for iFrm := KF.StartFrame to KF.EndFrame do
@@ -2735,8 +2738,7 @@ begin
       try
         for iFT := 0 to FTileMapSize - 1 do
         begin
-          ConvertToCpnPixels(Frame.FrameTiles[iFT]^, False, False, False, False, nil, CpnPixels);
-          ComputeCpnPixelsPsyVisFeatures(CpnPixels, pvsPSNRHVS, cColorCpns, Dataset[dsIdx]);
+          ComputeTilePsyVisFeatures(Frame.FrameTiles[iFT]^, pvsPSNRHVS, False, False, False, False, cColorCpns, nil, @Dataset[dsIdx, 0]);
           Weights[dsIdx] := IfThen(Frame.PKeyFrame.StartFrame = iFrm, Ceil(Sqrt(Frame.PKeyFrame.FrameCount)), 1);
           Inc(dsIdx);
         end;
@@ -2750,11 +2752,15 @@ begin
 
     Write('':40, #13);
 
-    MBKM := TParallelMiniBatchKMeans.Create(Dataset, Weights, tileCount, max(tileCount, FTileMapSize), MaxThreadCount, False);
+    Yakmo := yakmo_create(tileCount, 1, cYakmoMaxIterations, 1, 0, 0, 1);
     try
-      MBKM.Run;
+      yakmo_set_num_threads(MaxThreadCount);
 
-      for iCentroid := 0 to High(MBKM.Centroids) do
+      yakmo_load_train_data_weighted(Yakmo, Length(Dataset), cTileDCTSize, PPDouble(@Dataset[0]), @Weights[0]);
+      yakmo_train_on_data(Yakmo, @Clusters[0]);
+      yakmo_get_centroids(Yakmo, PPDouble(@Centroids[0]));
+
+      for iCentroid := 0 to High(Centroids) do
       begin
         T := FTiles[startTile + iCentroid];
         T^.Active := True;
@@ -2762,7 +2768,7 @@ begin
         T^.KFIndex := iKF;
 
         for iDCT := 0 to cTileDCTSize - 1 do
-          DCT[iDCT] := MBKM.Centroids[iCentroid, iDCT];
+          DCT[iDCT] := NanDef(Centroids[iCentroid, iDCT], 0.0);
 
         ComputeInvTilePsyVisFeatures(@DCT[0], pvsPSNRHVS,  False, cColorCpns, T^);
       end;
@@ -2772,15 +2778,15 @@ begin
         for sy := 0 to FTileMapHeight - 1 do
           for sx := 0 to FTileMapWidth - 1 do
           begin
-            tIdx := startTile + MBKM.Clusters[clusIdx];
+            tIdx := startTile + Clusters[clusIdx];
             FFrames[iFrm].TileMap[sy, sx].TileIdx := tIdx;
             Inc(FTiles[tIdx]^.UseCount);
             Inc(clusIdx);
           end;
 
-      startTile += Length(MBKM.Centroids);
+      startTile += Length(Centroids);
     finally
-      MBKM.Free;
+      yakmo_destroy(Yakmo);
     end;
   end;
   Assert(startTile <= Length(FTiles));
@@ -4819,9 +4825,9 @@ begin
   DitheringUseThomasKnoll := False;
   DitheringYliluoma2MixedColors := 8;
 
-  ShotTransMaxSecondsPerKF := 15.0; // maximum seconds between keyframes
-  ShotTransMinSecondsPerKF := 1.0;  // minimum seconds between keyframes
-  ShotTransCorrelLoThres := 0.8;    // interframe pearson correlation low limit
+  ShotTransMaxSecondsPerKF := 5.0; // maximum seconds between keyframes
+  ShotTransMinSecondsPerKF := 1.0; // minimum seconds between keyframes
+  ShotTransCorrelLoThres := 0.8;   // interframe pearson correlation low limit
 end;
 
 procedure TTilingEncoder.Test;
