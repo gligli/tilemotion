@@ -505,6 +505,7 @@ type
 
     procedure ConvertToCpnPixels(const ATile: TTile; FromPal, UseLAB, VMirror, HMirror: Boolean; const APalette: TIntegerDynArray; out ACpnPixels: TCpnPixels); inline;
     procedure ComputeCpnPixelsPsyVisFeatures(const ACpnPixel: TCpnPixels; Mode: TPsyVisMode; ColorCpns: Integer; ADCT: PDCTScalar); inline;
+    procedure ComputeCpnPixelsPsyVisFeatures(const ACpnPixel: TCpnPixels; Mode: TPsyVisMode; ColorCpns: Integer; ADCT: PDouble); inline;
 
     procedure ComputeTilePsyVisFeatures(const ATile: TTile; Mode: TPsyVisMode; FromPal, UseLAB, VMirror, HMirror: Boolean;
      ColorCpns: Integer; const APalette: TIntegerDynArray; ADCT: PDCTScalar); inline; overload;
@@ -2739,7 +2740,7 @@ begin
         for iFT := 0 to FTileMapSize - 1 do
         begin
           ComputeTilePsyVisFeatures(Frame.FrameTiles[iFT]^, pvsPSNRHVS, False, False, False, False, cColorCpns, nil, @Dataset[dsIdx, 0]);
-          Weights[dsIdx] := IfThen(Frame.PKeyFrame.StartFrame = iFrm, Ceil(Sqrt(Frame.PKeyFrame.FrameCount)), 1);
+          Weights[dsIdx] := IfThen(Frame.PKeyFrame.StartFrame = iFrm, 2, 1);
           Inc(dsIdx);
         end;
       finally
@@ -2768,7 +2769,10 @@ begin
         T^.KFIndex := iKF;
 
         for iDCT := 0 to cTileDCTSize - 1 do
-          DCT[iDCT] := NanDef(Centroids[iCentroid, iDCT], 0.0);
+          if IsInfinite(Centroids[iCentroid, iDCT]) or IsNan(Centroids[iCentroid, iDCT]) then
+            DCT[iDCT] := 0.0
+          else
+            DCT[iDCT] := Centroids[iCentroid, iDCT];
 
         ComputeInvTilePsyVisFeatures(@DCT[0], pvsPSNRHVS,  False, cColorCpns, T^);
       end;
@@ -3670,6 +3674,28 @@ begin
       end;
 end;
 
+procedure TTilingEncoder.ComputeCpnPixelsPsyVisFeatures(const ACpnPixel: TCpnPixels; Mode: TPsyVisMode; ColorCpns: Integer; ADCT: PDouble);
+var
+  u, v, cpn: Integer;
+  z: Double;
+  pLut: PSingle;
+  pDCT: PDouble;
+  pSnake: PInteger;
+begin
+  pDCT := @ADCT[0];
+  pLut := @FDCTLut[Mode, 0];
+  pSnake := @FDCTSnake[0];
+  for cpn := 0 to ColorCpns - 1 do
+    for v := 0 to cTileWidth - 1 do
+      for u := 0 to cTileWidth - 1 do
+      begin
+        z := DCTInner_asm(@ACpnPixel[cpn, 0, 0], pLut);
+        pDCT[pSnake^] := z;
+        Inc(pLut, Sqr(cTileWidth));
+        Inc(pSnake);
+      end;
+end;
+
 procedure TTilingEncoder.ComputeTilePsyVisFeatures(const ATile: TTile; Mode: TPsyVisMode; FromPal, UseLAB, VMirror,
   HMirror: Boolean; ColorCpns: Integer; const APalette: TIntegerDynArray; ADCT: PDCTScalar);
 var
@@ -3682,14 +3708,10 @@ end;
 procedure TTilingEncoder.ComputeTilePsyVisFeatures(const ATile: TTile; Mode: TPsyVisMode; FromPal, UseLAB, VMirror,
   HMirror: Boolean; ColorCpns: Integer; const APalette: TIntegerDynArray; ADCT: PDouble);
 var
-  i: Integer;
   LocalCpnPixels: TCpnPixels;
-  LocalDCT: TDCT;
 begin
   ConvertToCpnPixels(ATile, FromPal, UseLAB, VMirror, HMirror, APalette, LocalCpnPixels);
-  ComputeCpnPixelsPsyVisFeatures(LocalCpnPixels, Mode, ColorCpns, @LocalDCT[0]);
-  for i := 0 to cTileDCTSize - 1 do
-    ADCT[i] := LocalDCT[i];
+  ComputeCpnPixelsPsyVisFeatures(LocalCpnPixels, Mode, ColorCpns, @ADCT[0]);
 end;
 
 procedure TTilingEncoder.ComputeInvTilePsyVisFeatures(DCT: PDouble; Mode: TPsyVisMode; UseLAB: Boolean; ColorCpns: Integer;
