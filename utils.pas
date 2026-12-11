@@ -647,9 +647,9 @@ end;
 // from https://en.wikipedia.org/wiki/YCbCr#JPEG_conversion (0..255 digital version)
 procedure RGBToYUV(r, g, b: Byte; out y, u, v: TFloat; scl: TFloat);
 begin
-  y := (        0.299    * r + 0.587    * g + 0.114    * b) * scl;
-  u := (128.0 - 0.168736 * r - 0.331264 * g + 0.5      * b) * scl;
-  v := (128.0 + 0.5      * r - 0.418688 * g - 0.081312 * b) * scl;
+  y := (  0.299    * r + 0.587    * g + 0.114    * b) * scl;
+  u := (- 0.168736 * r - 0.331264 * g + 0.5      * b) * scl;
+  v := (+ 0.5      * r - 0.418688 * g - 0.081312 * b) * scl;
 end;
 
 function YUVToRGB(y, u, v, scl: TFloat): Integer;
@@ -659,9 +659,6 @@ begin
   y *= 1.0 / scl;
   u *= 1.0 / scl;
   v *= 1.0 / scl;
-
-  u -= 128.0;
-  v -= 128.0;
 
   r := y                + 1.402    * v;
   g := y - 0.344136 * u - 0.714136 * v;
