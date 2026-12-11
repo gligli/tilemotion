@@ -17,6 +17,7 @@ type
   TKeyFrameReason = (kfrNone, kfrManual, kfrLength, kfrDecorrelation, kfrEuclidean);
   TRenderPage = (rpNone, rpInput, rpOutput, rpTiles);
   TPsyVisMode = (pvsDCT, pvsWeightedDCT, pvsWavelets_Legacy, pvsSpeDCT, pvsWeightedSpeDCT, pvsPSNRHVS);
+  TCroppingMode = (cmZoom, cmLetterbox, cmPanAndScan);
 
 const
   cEncoderStepLen: array[TEncoderStep] of Integer = ({esAll} -1, {esLoad} 5, {esPredict} 1, {esReduce} 3, {esPreparePalettes} 3, {esDither} 3, {esReindex1} 3, {esReconstruct} 2, {esReindex2} 3, {esSave} 1);
@@ -419,6 +420,7 @@ type
     FOutputFileName: String;
     FStartFrame: Integer;
     FFrameCountSetting: Integer;
+    FCropping: TCroppingMode;
     FScaling: Double;
     FPaletteSize: Integer;
     FPaletteCountSetting: Integer;
@@ -606,6 +608,7 @@ type
     property OutputFileName: String read FOutputFileName write FOutputFileName;
     property StartFrame: Integer read FStartFrame write SetStartFrame;
     property FrameCountSetting: Integer read FFrameCountSetting write SetFrameCountSetting;
+    property Cropping: TCroppingMode read FCropping write FCropping;
     property Scaling: Double read FScaling;
     property PaletteSize: Integer read FPaletteSize write SetPaletteSize;
     property PaletteCountSetting: Integer read FPaletteCountSetting write SetPaletteCountSetting;
@@ -2014,7 +2017,7 @@ end;
 
 procedure TFrame.LoadFromImage(AImageWidth, AImageHeight: Integer; AImage: PInteger);
 var
-  i, j, col, ti, tx, ty: Integer;
+  i, j, sx, sy, col, ti, tx, ty: Integer;
   pcol: PInteger;
 begin
   // create frame tiles from image data
@@ -2024,16 +2027,20 @@ begin
   pcol := PInteger(AImage);
   for j := 0 to AImageHeight - 1 do
   begin
+    sy := j + (Encoder.ScreenHeight - AImageHeight) shr 1;
+
     for i := 0 to AImageWidth - 1 do
       begin
         col := pcol^;
         Inc(pcol);
 
-        if (j < Encoder.FScreenHeight) and (i < Encoder.FScreenWidth) then
+        sx := i + (Encoder.ScreenWidth - AImageWidth) shr 1;
+
+        if (sx >= 0) and (sy >= 0) and (sy < Encoder.FScreenHeight) and (sx < Encoder.FScreenWidth) then
         begin
-          ti := Encoder.FTileMapWidth * (j shr cTileWidthBits) + (i shr cTileWidthBits);
-          tx := i and (cTileWidth - 1);
-          ty := j and (cTileWidth - 1);
+          ti := Encoder.FTileMapWidth * (sy shr cTileWidthBits) + (sx shr cTileWidthBits);
+          tx := sx and (cTileWidth - 1);
+          ty := sy and (cTileWidth - 1);
           col := SwapRB(col);
 
           FrameTiles[ti]^.RGBPixels[ty, tx] := col;
@@ -2384,7 +2391,14 @@ begin
   begin
     FFMPEG := FFMPEG_Open(FLoadedInputPath, 1.0, True);
     try
-      FScaling := Min(cMDScreenWidth / FFMPEG.DstWidth, cMDScreenHeight / FFMPEG.DstHeight);
+      case FCropping of
+        cmLetterbox:
+          FScaling := Min(cMDScreenWidth / FFMPEG.DstWidth, cMDScreenHeight / FFMPEG.DstHeight);
+        cmPanAndScan:
+          FScaling := Max(cMDScreenWidth / FFMPEG.DstWidth, cMDScreenHeight / FFMPEG.DstHeight);
+        else
+          FScaling := 1.0;
+      end;
     finally
       FFMPEG_Close(FFMPEG);
     end;
@@ -2393,7 +2407,7 @@ begin
     try
 
       FFramesPerSecond := FFMPEG.FramesPerSecond;
-      ReframeUI((FFMPEG.DstWidth - 1) div cTileWidth + 1, (FFMPEG.DstHeight - 1) div cTileWidth + 1);
+      ReframeUI((Min(cMDScreenWidth, FFMPEG.DstWidth) - 1) div cTileWidth + 1, (Min(cMDScreenHeight, FFMPEG.DstHeight) - 1) div cTileWidth + 1);
 
       frmCnt := FFMPEG.FrameCount;
       if frmCnt > 0 then
@@ -2401,7 +2415,7 @@ begin
       if FrameCountSetting > 0 then
         frmCnt := FrameCountSetting;
 
-      WriteLn(frmCnt:8, ' frames, ', FFMPEG.DstWidth:4, ' x ', FFMPEG.DstHeight:4, ' @ ', FFramesPerSecond:6:3, ' fps');
+      WriteLn(frmCnt:8, ' frames, ', FScreenWidth:4, ' x ', FScreenHeight:4, ' @ ', FFramesPerSecond:6:3, ' fps');
     finally
       FFMPEG_Close(FFMPEG);
     end;
@@ -2986,8 +3000,8 @@ begin
             RGBToYUV(r, g, b, yf, uf, vf, 1.0);
 
             py^ := EnsureRange(Round(yf), 0, High(Byte)); Inc(py);
-            pu^ := EnsureRange(Round(uf), 0, High(Byte)); Inc(pu);
-            pv^ := EnsureRange(Round(vf), 0, High(Byte)); Inc(pv);
+            pu^ := EnsureRange(Round(uf + 128.0), 0, High(Byte)); Inc(pu);
+            pv^ := EnsureRange(Round(vf + 128.0), 0, High(Byte)); Inc(pv);
           end;
         end;
       finally
@@ -4684,6 +4698,7 @@ begin
     ini.WriteString('Load', 'OutputFileName', OutputFileName);
     ini.WriteInteger('Load', 'StartFrame', StartFrame);
     ini.WriteInteger('Load', 'FrameCount', FrameCountSetting);
+    ini.WriteInteger('Load', 'Cropping', Ord(Cropping));
 
     ini.WriteInteger('MotionPredict', 'MotionPredictRadius', MotionPredictRadius);
     ini.WriteInteger('MotionPredict', 'MotionPredictMaxBufferedFrames', MotionPredictMaxBufferedFrames);
@@ -4721,6 +4736,9 @@ begin
     OutputFileName := ini.ReadString('Load', 'OutputFileName', OutputFileName);
     StartFrame := ini.ReadInteger('Load', 'StartFrame', StartFrame);
     FrameCountSetting := ini.ReadInteger('Load', 'FrameCount', FrameCountSetting);
+    v := ini.ReadInteger('Load', 'Cropping', Ord(Cropping));
+    if v in [Ord(cmZoom), Ord(cmLetterbox), Ord(cmPanAndScan)] then
+      Cropping := TCroppingMode(v);
 
     MotionPredictRadius := ini.ReadInteger('MotionPredict', 'MotionPredictRadius', MotionPredictRadius);
     MotionPredictMaxBufferedFrames := ini.ReadInteger('MotionPredict', 'MotionPredictMaxBufferedFrames', MotionPredictMaxBufferedFrames);
@@ -4755,7 +4773,7 @@ begin
   OutputFileName := '';
   StartFrame := 0;
   FrameCountSetting := 0;
-  FScaling := cMDScreenWidth / 1920;
+  FCropping := cmPanAndScan;
 
 {$ifdef DEBUG}
   MaxThreadCount := 1;

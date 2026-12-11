@@ -22,7 +22,7 @@ type
     cbxMPRadius: TComboBox;
     cbxPalCount: TComboBox;
     cbxPalSize: TComboBox;
-    cbxScaling: TComboBox;
+    cbxCropping: TComboBox;
     cbxYilMix: TComboBox;
     chkStretch: TCheckBox;
     chkPredicted: TCheckBox;
@@ -745,6 +745,7 @@ begin
     FTilingEncoder.InputFileName := edInput.Text;
     FTilingEncoder.OutputFileName := edOutput.Text;
     FTilingEncoder.StartFrame := seStartFrame.Value;
+    FTilingEncoder.Cropping := TCroppingMode(PtrInt(cbxCropping.Items.Objects[Max(0, cbxCropping.ItemIndex)]));;
     FTilingEncoder.FrameCountSetting := seFrameCount.Value;
     FTilingEncoder.PaletteCountSetting := StrToIntDef(cbxPalCount.Text, 1);
     FTilingEncoder.PaletteSize := StrToIntDef(cbxPalSize.Text, 2);
@@ -843,7 +844,7 @@ begin
    edOutput.Text := FTilingEncoder.OutputFileName;
    seStartFrame.Value := FTilingEncoder.StartFrame;
    seFrameCount.Value := FTilingEncoder.FrameCountSetting;
-   cbxScaling.Text := FloatToStr(FTilingEncoder.Scaling);
+   cbxCropping.ItemIndex := cbxCropping.Items.IndexOfObject(TObject(PtrInt(Ord(FTilingEncoder.Cropping))));
 
    cbxPalSize.Text := IntToStr(FTilingEncoder.PaletteSize);
    cbxPalCount.Text := IntToStr(FTilingEncoder.PaletteCountSetting);
@@ -873,6 +874,7 @@ procedure TMainForm.FormCreate(Sender: TObject);
 var
   pvs: TPsyVisMode;
   es: TEncoderStep;
+  cm: TCroppingMode;
   ver: TFileVersionInfo;
 begin
   ver := TFileVersionInfo.Create(nil);
@@ -906,6 +908,9 @@ begin
     for pvs := Low(TPsyVisMode) to High(TPsyVisMode) do
       if not (pvs in [pvsWavelets_Legacy]) then // PSNR-HVS has no meaning for L*a*b color space
         cbxDitheringMode.AddItem(Copy(GetEnumName(TypeInfo(TPsyVisMode), Ord(pvs)), 4), TObject(PtrInt(Ord(pvs))));
+
+    for cm := Low(TCroppingMode) to High(TCroppingMode) do
+      cbxCropping.AddItem(Copy(GetEnumName(TypeInfo(TCroppingMode), Ord(cm)), 3), TObject(PtrInt(Ord(cm))));
 
     seMaxCores.MaxValue := NumberOfProcessors + QuarterNumberOfProcessors;
   finally

@@ -258,17 +258,15 @@ object MainForm: TMainForm
           TabOrder = 9
           OnChange = UpdateGUI
         end
-        object cbxScaling: TComboBox
+        object cbxCropping: TComboBox
           Left = 346
           Height = 23
           Top = 85
           Width = 129
           DropDownCount = 20
           ItemHeight = 15
-          Items.Strings = (
-            ''
-          )
           ReadOnly = True
+          Style = csDropDownList
           TabOrder = 6
           OnChange = UpdateGUI
         end
@@ -276,8 +274,8 @@ object MainForm: TMainForm
           Left = 8
           Height = 15
           Top = 89
-          Width = 65
-          Caption = 'Scaling ratio'
+          Width = 84
+          Caption = 'Cropping mode'
           ParentColor = False
         end
         object Label18: TLabel
