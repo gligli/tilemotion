@@ -1445,7 +1445,7 @@ begin
 
     Inc(pbColCount);
 
-  until (uniqueColCount >= Encoder.FPaletteSize) or (pbColCount >= High(Byte));
+  until (uniqueColCount >= Encoder.FPaletteSize) or (pbColCount >= Encoder.FPaletteSize shl 2);
 
   // call appropriate method
 
@@ -2027,14 +2027,14 @@ begin
   pcol := PInteger(AImage);
   for j := 0 to AImageHeight - 1 do
   begin
-    sy := j + (Encoder.ScreenHeight - AImageHeight) shr 1;
+    sy := j + (Encoder.ScreenHeight - AImageHeight) div 2;
 
     for i := 0 to AImageWidth - 1 do
       begin
         col := pcol^;
         Inc(pcol);
 
-        sx := i + (Encoder.ScreenWidth - AImageWidth) shr 1;
+        sx := i + (Encoder.ScreenWidth - AImageWidth) div 2;
 
         if (sx >= 0) and (sy >= 0) and (sy < Encoder.FScreenHeight) and (sx < Encoder.FScreenWidth) then
         begin
@@ -2489,8 +2489,6 @@ procedure TTilingEncoder.PreparePalettes;
     FKeyFrames[kfIdx].DoQuantization(palIdx);
   end;
 
-var
-  kfIdx: Integer;
 begin
   if Length(FFrames) = 0 then
     Exit;
