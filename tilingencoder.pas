@@ -367,7 +367,8 @@ type
     ReconstructPSNR: Double;
 
     procedure DoPalettization;
-    procedure QuantizeUsingYakmo(APalIdx, AColorCount: Integer);
+    function BuildQuantizeDataset(APalIdx: Integer): TDoubleDynArray2;
+    procedure QuantizeUsingYakmo(const ADataset: TDoubleDynArray2; APalIdx, AColorCount: Integer);
     procedure QuantizePosterizerBased(APalIdx, APosterizeBpc: Integer);
     procedure DoQuantization(APalIdx: Integer);
     procedure MakeShadowPalettes;
@@ -1264,27 +1265,16 @@ begin
   Assert(YakmoDSIdx = DSLen - 1);
 end;
 
-procedure TKeyFrame.QuantizeUsingYakmo(APalIdx, AColorCount: Integer);
+function TKeyFrame.BuildQuantizeDataset(APalIdx: Integer): TDoubleDynArray2;
 const
   cFeatureCount = 3;
 var
-  i, j, di, ty, tx, sy, sx, iFrm, DSLen: Integer;
+  di, ty, tx, sy, sx, iFrm, DSLen: Integer;
   rr, gg, bb: Integer;
   Frame: TFrame;
   TMI: PTileMapItem;
   Tile: PTile;
-  Dataset, Centroids: TDoubleDynArray2;
-  Clusters: TIntegerDynArray;
-  Yakmo: PYakmo;
-  DetailedPal: TDetailedPalette;
-  DetailedCol: PDetailedColor;
 begin
-  DetailedPal := Palettes[APalIdx].DetailedPalette;
-
-  for i := 0 to DetailedPal.Count - 1 do
-    Dispose(DetailedPal[i]);
-  DetailedPal.Clear;
-
   DSLen := 0;
   for iFrm := StartFrame to EndFrame do
   begin
@@ -1303,13 +1293,7 @@ begin
   if DSLen <= 0 then
     Exit;
 
-  SetLength(Dataset, DSLen, cFeatureCount);
-  SetLength(Clusters, DSLen);
-  SetLength(Centroids, AColorCount, cFeatureCount);
-
-  AColorCount := Min(AColorCount, DSLen);
-
-  // build a dataset of RGB pixels
+  SetLength(Result, DSLen, cFeatureCount);
 
   di := 0;
   for iFrm := StartFrame to EndFrame do
@@ -1339,9 +1323,9 @@ begin
                   bb := Min(cCompMaxValue, bb * cCompMaxValue div cMDShadowLevel);
                 end;
 
-                Dataset[di, 0] := rr;
-                Dataset[di, 1] := gg;
-                Dataset[di, 2] := bb;
+                Result[di, 0] := rr;
+                Result[di, 1] := gg;
+                Result[di, 2] := bb;
                 Inc(di);
               end;
           end;
@@ -1350,7 +1334,36 @@ begin
       Frame.ReleaseFrameTiles;
     end;
   end;
-  Assert(di = Length(Dataset));
+  Assert(di = DSLen);
+end;
+
+procedure TKeyFrame.QuantizeUsingYakmo(const ADataset: TDoubleDynArray2; APalIdx, AColorCount: Integer);
+const
+  cFeatureCount = 3;
+var
+  i, j, DSLen: Integer;
+  rr, gg, bb: Integer;
+  Centroids: TDoubleDynArray2;
+  Clusters: TIntegerDynArray;
+  Yakmo: PYakmo;
+  DetailedPal: TDetailedPalette;
+  DetailedCol: PDetailedColor;
+begin
+  DetailedPal := Palettes[APalIdx].DetailedPalette;
+
+  for i := 0 to DetailedPal.Count - 1 do
+    Dispose(DetailedPal[i]);
+  DetailedPal.Clear;
+
+  DSLen := Length(ADataset);
+
+  if DSLen <= 0 then
+    Exit;
+
+  SetLength(Clusters, DSLen);
+  SetLength(Centroids, AColorCount, cFeatureCount);
+
+  AColorCount := Min(AColorCount, DSLen);
 
   // use KMeans to quantize to AColorCount elements
 
@@ -1358,7 +1371,7 @@ begin
   begin
     Yakmo := yakmo_create(AColorCount, 1, cYakmoMaxIterations, 1, 0, 0, 0);
     try
-      yakmo_load_train_data(Yakmo, DSLen, cFeatureCount, PPDouble(@Dataset[0]));
+      yakmo_load_train_data(Yakmo, DSLen, cFeatureCount, PPDouble(@ADataset[0]));
       yakmo_train_on_data(Yakmo, @Clusters[0]);
       yakmo_get_centroids(Yakmo, PPDouble(@Centroids[0]));
     finally
@@ -1369,9 +1382,9 @@ begin
   begin
     for j := 0 to DSLen - 1 do
       for i := 0 to cFeatureCount - 1 do
-        Centroids[0, i] += Dataset[j, i];
+        Centroids[0, i] += ADataset[j, i];
     for i := 0 to cFeatureCount - 1 do
-      Centroids[0, i] /= di;
+      Centroids[0, i] /= DSLen;
   end;
 
   // retrieve palette data
@@ -1442,6 +1455,7 @@ var
   rr, gg, bb: Byte;
   DPItem: PDetailedColor;
   DPal: TDetailedPalette;
+  Dataset: TDoubleDynArray2;
 begin
   bestUniqueColCount := -1;
   bestPbColCount := -1;
@@ -1449,10 +1463,14 @@ begin
 
   DPal := Palettes[APalIdx].DetailedPalette;
 
+  // build a ADataset of RGB pixels
+
+  Dataset := BuildQuantizeDataset(APalIdx);
+
   repeat
     // call appropriate method
 
-    QuantizeUsingYakmo(APalIdx, pbColCount);
+    QuantizeUsingYakmo(Dataset, APalIdx, pbColCount);
 
     // posterize palette
 
@@ -1490,7 +1508,7 @@ begin
 
   // call appropriate method
 
-  QuantizeUsingYakmo(APalIdx, bestPbColCount);
+  QuantizeUsingYakmo(Dataset, APalIdx, bestPbColCount);
 
   // posterize palette
 
@@ -2515,10 +2533,10 @@ procedure TTilingEncoder.PreparePalettes;
 
   procedure DoQuant(AIndex: PtrInt; AData: Pointer);
   var
-    palIdx: Integer;
+    kfIdx, palIdx: Integer;
   begin
-    for palIdx := 0 to FPaletteCountSetting - 1 do
-      FKeyFrames[AIndex].DoQuantization(palIdx);
+    DivMod(AIndex, FPaletteCountSetting, kfIdx, palIdx);
+    FKeyFrames[kfIdx].DoQuantization(palIdx);
   end;
 
 var
@@ -2534,7 +2552,7 @@ begin
 
   ProgressRedraw(1, 'Palettization');
 
-  TMTPool.DoStandaloneLocalProc(@DoQuant, 0, High(FKeyFrames), MaxThreadCount);
+  TMTPool.DoStandaloneLocalProc(@DoQuant, 0, Length(FKeyFrames) * FPaletteCountSetting - 1, MaxThreadCount);
 
   ProgressRedraw(2, 'Quantization');
 
@@ -4797,9 +4815,9 @@ begin
   GlobalTilingQualityBasedTileCount := 2.0;
   GlobalTilingTileCount := 0; // after GlobalTilingQualityBasedTileCount because has priority
 
-  DitheringMode := pvsWeightedSpeDCT;
+  DitheringMode := pvsPSNRHVS;
   DitheringUseThomasKnoll := False;
-  DitheringYliluoma2MixedColors := 4;
+  DitheringYliluoma2MixedColors := 8;
 
   ShotTransMaxSecondsPerKF := 15.0; // maximum seconds between keyframes
   ShotTransMinSecondsPerKF := 1.0;  // minimum seconds between keyframes

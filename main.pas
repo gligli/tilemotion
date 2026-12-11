@@ -904,7 +904,7 @@ begin
     cbxEndStep.ItemIndex := Ord(High(TEncoderStep));
 
     for pvs := Low(TPsyVisMode) to High(TPsyVisMode) do
-      if not (pvs in [pvsWavelets_Legacy, pvsPSNRHVS]) then // PSNR-HVS has no meaning for L*a*b color space
+      if not (pvs in [pvsWavelets_Legacy]) then // PSNR-HVS has no meaning for L*a*b color space
         cbxDitheringMode.AddItem(Copy(GetEnumName(TypeInfo(TPsyVisMode), Ord(pvs)), 4), TObject(PtrInt(Ord(pvs))));
 
     seMaxCores.MaxValue := NumberOfProcessors + QuarterNumberOfProcessors;
