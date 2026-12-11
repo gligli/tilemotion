@@ -19,7 +19,7 @@ type
   TPsyVisMode = (pvsDCT, pvsWeightedDCT, pvsWavelets_Legacy, pvsSpeDCT, pvsWeightedSpeDCT, pvsPSNRHVS);
 
 const
-  cEncoderStepLen: array[TEncoderStep] of Integer = ({esAll} -1, {esLoad} 5, {esPredict} 1, {esReduce} 3, {esPreparePalettes} 4, {esDither} 3, {esReindex1} 3, {esReconstruct} 2, {esReindex2} 3, {esSave} 1);
+  cEncoderStepLen: array[TEncoderStep] of Integer = ({esAll} -1, {esLoad} 5, {esPredict} 1, {esReduce} 3, {esPreparePalettes} 3, {esDither} 3, {esReindex1} 3, {esReconstruct} 2, {esReindex2} 3, {esSave} 1);
 
 type
   // GliGli's TileMotion header structs and commands
@@ -182,7 +182,7 @@ type
     Error: Cardinal; // 4
     MotionX, MotionY: ShortInt;
     MotionBackBufferOffset: Byte;
-    Flags: set of (tmfVMirror, tmfPredicted, tmfShadowed); // 1
+    Flags: set of (tmfVMirror, tmfPredicted); // 1
   end;
 
 {$if SizeOf(TTileMapItem) <> 16}
@@ -200,9 +200,7 @@ type
   private
     function GetIsMotion: Boolean;
     function GetIsSmoothed: Boolean;
-    function GetShadowed: Boolean;
     function GetVMirror: Boolean;
-    procedure SetShadowed(AValue: Boolean);
     procedure SetVMirror(AValue: Boolean);
     function GetIsPredicted: Boolean;
     procedure SetIsPredicted(AValue: Boolean);
@@ -213,7 +211,6 @@ type
     property IsMotion: Boolean read GetIsMotion;
     property IsSmoothed: Boolean read GetIsSmoothed;
     property VMirror: Boolean read GetVMirror write SetVMirror;
-    property Shadowed: Boolean read GetShadowed write SetShadowed;
   end;
 
   { TTilingDataset }
@@ -346,7 +343,7 @@ type
     procedure LoadFromImage(AImageWidth, AImageHeight: Integer; AImage: PInteger);
     procedure PrepareDCTs(AMTPool: TMTPool; const ADCTs: TDCTDynArray2; const ABuffer: TByteDynArray2);
     procedure Predict(AMTPool: TMTPool;ARadius, ABackBufferOffset: Integer; ADCTBuffer: TDCTBuffer; AFrameBuffer: TFrameBuffer);
-    procedure Reconstruct(AMTPool: TMTPool;ARadius: Integer; AFrameBuffer: TFrameBuffer);
+    procedure Reconstruct(AMTPool: TMTPool; AFrameBuffer: TFrameBuffer);
     procedure PredictedBlit(AMTPool: TMTPool; AFrameBuffer: TFrameBuffer);
   end;
 
@@ -720,14 +717,6 @@ begin
   Result := tmfVMirror in Flags;
 end;
 
-procedure TTileMapItemHelper.SetShadowed(AValue: Boolean);
-begin
-  if AValue then
-    Flags += [tmfShadowed]
-  else
-    Flags -= [tmfShadowed];
-end;
-
 procedure TTileMapItemHelper.SetVMirror(AValue: Boolean);
 begin
   if AValue then
@@ -739,11 +728,6 @@ end;
 function TTileMapItemHelper.GetIsSmoothed: Boolean;
 begin
   Result := IsPredicted and ((MotionX = 0) and (MotionY = 0) and (MotionBackBufferOffset = 1));
-end;
-
-function TTileMapItemHelper.GetShadowed: Boolean;
-begin
-  Result := tmfShadowed in Flags;
 end;
 
 { TFastPortableNetworkGraphic }
@@ -1122,55 +1106,15 @@ var
 
   procedure DoDCT(ATile: PTile; var TMI: TTileMapItem);
   var
-    iDCT, dsIdx, tx, ty: Integer;
-    rr, gg, bb: Integer;
-    burnAcc: Integer;
-    LocTile: PTile;
+    dsIdx: Integer;
     CpnPixels: TCpnPixels;
-    DCT: TDCT;
   begin
     Assert(ATile^.Active);
 
-    LocTile := TTile.New(True, False);
-    try
-      LocTile^.CopyFrom(ATile^);
+    dsIdx := InterLockedIncrement(YakmoDSIdx);
 
-      dsIdx := InterLockedIncrement(YakmoDSIdx);
-
-      burnAcc := 0;
-      for ty := 0 to cTileWidth - 1 do
-        for tx := 0 to cTileWidth - 1 do
-        begin
-          FromRGB(ATile^.RGBPixels[ty, tx], rr, gg, bb);
-
-          burnAcc += Max(0, rr * cCompMaxValue div cMDShadowLevel - cCompMaxValue);
-          burnAcc += Max(0, gg * cCompMaxValue div cMDShadowLevel - cCompMaxValue);
-          burnAcc += Max(0, bb * cCompMaxValue div cMDShadowLevel - cCompMaxValue);
-        end;
-
-      TMI.Shadowed := burnAcc <= cColorCpns;
-
-      if TMI.Shadowed then
-        for ty := 0 to cTileWidth - 1 do
-          for tx := 0 to cTileWidth - 1 do
-          begin
-            FromRGB(LocTile^.RGBPixels[ty, tx], rr, gg, bb);
-
-            rr := Min(cCompMaxValue, rr * cCompMaxValue div cMDShadowLevel);
-            gg := Min(cCompMaxValue, gg * cCompMaxValue div cMDShadowLevel);
-            bb := Min(cCompMaxValue, bb * cCompMaxValue div cMDShadowLevel);
-
-            LocTile^.RGBPixels[ty, tx] := ToRGB(rr, gg, bb);
-          end;
-
-      Encoder.ConvertToCpnPixels(LocTile^, False, True, False, False, nil, CpnPixels);
-      Encoder.ComputeCpnPixelsPsyVisFeatures(CpnPixels, Encoder.DitheringMode, cColorCpns, @DCT[0]);
-
-      for iDCT := 0 to cTileDCTSize - 1 do
-        YakmoDataset[dsIdx, iDCT] := DCT[iDCT];
-    finally
-      TTile.Dispose(LocTile);
-    end;
+    Encoder.ConvertToCpnPixels(ATile^, False, True, False, False, nil, CpnPixels);
+    Encoder.ComputeCpnPixelsPsyVisFeatures(CpnPixels, Encoder.DitheringMode, cColorCpns, @YakmoDataset[dsIdx, 0]);
   end;
 
 var
@@ -1260,7 +1204,7 @@ begin
         Inc(YakmoDSIdx);
         TMI := @Frame.TileMap[sy, sx];
 
-        TMI^.PalIdx := PalIdxLUT[YakmoClusters[YakmoDSIdx]] + IfThen(TMI^.Shadowed, Encoder.PaletteCountSetting);
+        TMI^.PalIdx := PalIdxLUT[YakmoClusters[YakmoDSIdx]];
       end;
   end;
   Assert(YakmoDSIdx = DSLen - 1);
@@ -1316,13 +1260,6 @@ begin
               for tx := 0 to cTileWidth - 1 do
               begin
                 FromRGB(Tile^.RGBPixels[ty, tx], rr, gg, bb);
-
-                if TMI^.Shadowed then
-                begin
-                  rr := Min(cCompMaxValue, rr * cCompMaxValue div cMDShadowLevel);
-                  gg := Min(cCompMaxValue, gg * cCompMaxValue div cMDShadowLevel);
-                  bb := Min(cCompMaxValue, bb * cCompMaxValue div cMDShadowLevel);
-                end;
 
                 Result[di, 0] := rr;
                 Result[di, 1] := gg;
@@ -1867,8 +1804,8 @@ procedure TFrame.GetPredictExtents(ARadius, ADY, ADX: Integer; out oxmn, oxmx, o
 begin
   oymn := Max(0, ADY - ARadius - 1);
   oymx := Min(Encoder.FScreenHeight - cTileWidth, ADY + ARadius);
-  oxmn := Max(0, ADX - ARadius - 1);
-  oxmx := Min(Encoder.FScreenWidth - cTileWidth, ADX + ARadius);
+  oxmn := Max(0, ADX - ARadius * 2 - 1);
+  oxmx := Min(Encoder.FScreenWidth - cTileWidth, ADX + ARadius * 2);
 end;
 
 procedure TFrame.PrepareDCTs(AMTPool: TMTPool; const ADCTs: TDCTDynArray2; const ABuffer: TByteDynArray2);
@@ -2271,7 +2208,7 @@ begin
   SetLength(InterframeCorrelationData, 0);
 end;
 
-procedure TFrame.Reconstruct(AMTPool: TMTPool; ARadius: Integer; AFrameBuffer: TFrameBuffer);
+procedure TFrame.Reconstruct(AMTPool: TMTPool; AFrameBuffer: TFrameBuffer);
 var
   DS: PTilingDataset;
 
@@ -2311,8 +2248,6 @@ begin
   DS := Encoder.FTilingDataset;
   if DS^.KNNSize <= 0 then
     Exit;
-
-  Dec(ARadius);
 
   AMTPool.DoLocalProc(@DoXY, 0, Encoder.FTileMapSize - 1);
 end;
@@ -2560,11 +2495,6 @@ begin
   OptimizePalettes;
 
   ProgressRedraw(3, 'OptimizePalettes');
-
-  for kfIdx := 0 to High(FKeyFrames) do
-    FKeyFrames[kfIdx].MakeShadowPalettes;
-
-  ProgressRedraw(4, 'MakeShadowPalettes');
 end;
 
 procedure TTilingEncoder.Dither;
@@ -2844,7 +2774,7 @@ begin
         try
           Frame.ResetTileMap(True);
 
-          Frame.Reconstruct(MTPool, FMotionPredictRadius, FrameBuffer);
+          Frame.Reconstruct(MTPool, FrameBuffer);
 
           if not isKFFF then
             for iBuf := 1 to Min(FMotionPredictMaxBufferedFrames, frmRelIdx) do
@@ -4843,12 +4773,12 @@ begin
   GlobalTilingQualityBasedTileCount := 2.0;
   GlobalTilingTileCount := 0; // after GlobalTilingQualityBasedTileCount because has priority
 
-  DitheringMode := pvsPSNRHVS;
+  DitheringMode := pvsWeightedSpeDCT;
   DitheringUseThomasKnoll := False;
-  DitheringYliluoma2MixedColors := 8;
+  DitheringYliluoma2MixedColors := 4;
 
   ShotTransMaxSecondsPerKF := 5.0; // maximum seconds between keyframes
-  ShotTransMinSecondsPerKF := 1.0; // minimum seconds between keyframes
+  ShotTransMinSecondsPerKF := 1/3; // minimum seconds between keyframes
   ShotTransCorrelLoThres := 0.8;   // interframe pearson correlation low limit
 end;
 
