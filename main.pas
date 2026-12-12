@@ -225,6 +225,7 @@ end;
 procedure TMainForm.btnGlobalLoadClick(Sender: TObject);
 begin
   FTilingEncoder.Run(esLoad);
+  LoadGUISettings;
   UpdateVideo(nil);
 end;
 

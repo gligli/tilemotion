@@ -1308,24 +1308,13 @@ begin
 
   // use KMeans to quantize to AColorCount elements
 
-  if AColorCount > 1 then
-  begin
-    Yakmo := yakmo_create(AColorCount, 1, cYakmoMaxIterations, 1, 0, 0, 0);
-    try
-      yakmo_load_train_data(Yakmo, DSLen, cFeatureCount, PPDouble(@ADataset[0]));
-      yakmo_train_on_data(Yakmo, @Clusters[0]);
-      yakmo_get_centroids(Yakmo, PPDouble(@Centroids[0]));
-    finally
-      yakmo_destroy(Yakmo);
-    end;
-  end
-  else
-  begin
-    for j := 0 to DSLen - 1 do
-      for i := 0 to cFeatureCount - 1 do
-        Centroids[0, i] += ADataset[j, i];
-    for i := 0 to cFeatureCount - 1 do
-      Centroids[0, i] /= DSLen;
+  Yakmo := yakmo_create(AColorCount, 1, cYakmoMaxIterations, 1, 0, 0, 0);
+  try
+    yakmo_load_train_data(Yakmo, DSLen, cFeatureCount, PPDouble(@ADataset[0]));
+    yakmo_train_on_data(Yakmo, @Clusters[0]);
+    yakmo_get_centroids(Yakmo, PPDouble(@Centroids[0]));
+  finally
+    yakmo_destroy(Yakmo);
   end;
 
   // retrieve palette data
