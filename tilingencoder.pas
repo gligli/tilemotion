@@ -302,7 +302,7 @@ type
 
     TileMap: TTileMapItems2;
 
-    InterframeCorrelationData: TFloatDynArray;
+    InterframeCorrelationData: TFloatDynArray2;
     InterframeCorrelation: TFloat; // with previous frame
     InterframeMSE: TFloat; // with previous frame
     InterframeCorrelationEvent: THandle;
@@ -322,7 +322,7 @@ type
     constructor Create(AParent: TTilingEncoder; AIndex: Integer);
     destructor Destroy; override;
 
-    function PrepareInterFrameData: TFloatDynArray;
+    function PrepareInterFrameData: TFloatDynArray2;
     procedure AsyncLoadFromImage;
 
     procedure CompressFrameTiles;
@@ -2106,9 +2106,9 @@ begin
   AMTPool.DoLocalProc(@DoBlit, 0, Encoder.FTileMapHeight - 1);
 end;
 
-function TFrame.PrepareInterFrameData: TFloatDynArray;
+function TFrame.PrepareInterFrameData: TFloatDynArray2;
 var
-  i, sy, sx, ty, tx, sz, di: Integer;
+  ftIdx, sy, sx, sxm, ty, tx, sz, di: Integer;
   rr, gg, bb: Integer;
   lll, aaa, bbb, invSize: TFloat;
   pat: PInteger;
@@ -2116,15 +2116,17 @@ begin
   Result := nil;
   sz := Encoder.FTileMapSize;
 
-  SetLength(Result, sz * cColorCpns);
+  SetLength(Result, cColorCpns, sz);
 
   invSize := 1 / Sqr(cTileWidth);
   di := 0;
   for sy := 0 to Encoder.FTileMapHeight - 1 do
     for sx := 0 to Encoder.FTileMapWidth - 1 do
     begin
-      i := sy * Encoder.FTileMapWidth + sx;
-      pat := PInteger(@FrameTiles[i]^.GetRGBPixelsPtr^[0, 0]);
+      sxm := IfThen(Odd(sy), Encoder.FTileMapWidth - 1 - sx, sx);
+
+      ftIdx := sy * Encoder.FTileMapWidth + sxm;
+      pat := PInteger(@FrameTiles[ftIdx]^.GetRGBPixelsPtr^[0, 0]);
 
       for ty := 0 to cTileWidth - 1 do
         for tx := 0 to cTileWidth - 1 do
@@ -2132,27 +2134,27 @@ begin
           FromRGB(pat^, rr, gg, bb);
           Inc(pat);
           RGBToLAB(rr, gg, bb, lll, aaa, bbb);
-          Result[di + 0] += lll;
-          Result[di + 1] += aaa;
-          Result[di + 2] += bbb;
+          Result[0, di] += lll;
+          Result[1, di] += aaa;
+          Result[2, di] += bbb;
         end;
 
-      Result[di + 0] *= invSize;
-      Result[di + 1] *= invSize;
-      Result[di + 2] *= invSize;
+      Result[0, di] *= invSize;
+      Result[1, di] *= invSize;
+      Result[2, di] *= invSize;
 
-      Inc(di, 3);
+      Inc(di);
     end;
-  Assert(di = sz * cColorCpns);
+  Assert(di = sz);
 end;
 
 procedure TFrame.AsyncLoadFromImage;
 var
-  yx: Integer;
+  iLAB, yx: Integer;
   HMirror, VMirror: Boolean;
   Tile: PTile;
   TMI: PTileMapItem;
-  prevFrameICD: TFloatDynArray;
+  prevFrameICD: TFloatDynArray2;
   CpnPixels: TCpnPixels;
   PlainDCT: TDCT;
 begin
@@ -2167,8 +2169,14 @@ begin
     WaitForSingleObject(Encoder.FFrames[Index - 1].InterframeCorrelationEvent, INFINITE);
 
     prevFrameICD := Encoder.FFrames[Index - 1].InterframeCorrelationData;
-    InterframeCorrelation := Encoder.PearsonCorrelation(prevFrameICD, InterframeCorrelationData);
-    InterframeMSE := CompareEuclidean(@prevFrameICD[0], @InterframeCorrelationData[0], Length(prevFrameICD));
+
+    InterframeCorrelation := -Infinity;
+    InterframeMSE := 0.0;
+    for iLAB := 0 to High(InterframeCorrelationData) do
+    begin
+      InterframeCorrelation := Max(InterframeCorrelation, Encoder.PearsonCorrelation(prevFrameICD[iLAB], InterframeCorrelationData[iLAB]));
+      InterframeMSE := CompareEuclidean(@prevFrameICD[iLAB, 0], @InterframeCorrelationData[iLAB, 0], Length(prevFrameICD[iLAB]))
+    end;
   end;
 
   // also handle tilemap H/V mirrors
@@ -3861,7 +3869,9 @@ end;
 
 procedure TTilingEncoder.FindKeyFrames(AManualMode: Boolean);
 var
-  frmIdx, kfIdx, lastKFIdx: Integer;
+  frmIdx, kfIdx, iKFCut, lastKFIdx, kfCutCnt, prevLastFrame: Integer;
+  KF, KFCut: TKeyFrame;
+  kfMaxlen: Double;
   correl: TFloat;
   kfReason: TKeyFrameReason;
   sfr, efr: Integer;
@@ -3891,9 +3901,6 @@ begin
       if (kfReason = kfrNone) and (correl < FShotTransCorrelLoThres) then
         kfReason := kfrDecorrelation;
 
-      if (kfReason = kfrNone) and ((frmIdx - lastKFIdx) >= (FShotTransMaxSecondsPerKF * FFramesPerSecond)) then
-        kfReason := kfrLength;
-
       if (frmIdx - lastKFIdx) < (FShotTransMinSecondsPerKF * FFramesPerSecond) then
         kfReason := kfrNone;
     end;
@@ -3913,24 +3920,71 @@ begin
 
   SetLength(FKeyFrames, kfIdx);
 
-  for kfIdx := 0 to High(FKeyFrames) do
+  kfMaxlen := Ceil(FShotTransMaxSecondsPerKF * FFramesPerSecond);
+  kfIdx := 0;
+  while kfIdx < Length(FKeyFrames) do
   begin
+    KF := FKeyFrames[kfIdx];
+
     sfr := High(Integer);
     efr := Low(Integer);
 
     for frmIdx := 0 to High(FFrames) do
-      if FFrames[frmIdx].PKeyFrame = FKeyFrames[kfIdx] then
+      if FFrames[frmIdx].PKeyFrame = KF then
       begin
         sfr := Min(sfr, frmIdx);
         efr := Max(efr, frmIdx);
       end;
 
-    FKeyFrames[kfIdx].StartFrame := sfr;
-    FKeyFrames[kfIdx].EndFrame := efr;
-    FKeyFrames[kfIdx].FrameCount := efr - sfr + 1;
+    KF.Index := kfIdx;
+    KF.StartFrame := sfr;
+    KF.EndFrame := efr;
+    KF.FrameCount := efr - sfr + 1;
 
-    WriteLn('KF: ', FKeyFrames[kfIdx].StartFrame:8, ' (', kfIdx:3, ') FCnt: ', FKeyFrames[kfIdx].FrameCount:3, ' Reason: ', Copy(GetEnumName(TypeInfo(TKeyFrameReason), Ord(FKeyFrames[kfIdx].Reason)), 4));
+    if KF.FrameCount > kfMaxlen then
+    begin
+      kfCutCnt := Ceil(KF.FrameCount / kfMaxlen) - 1;
+
+      SetLength(FKeyFrames, Length(FKeyFrames) + kfCutCnt);
+      for iKFCut := High(FKeyFrames) downto kfIdx + kfCutCnt do
+      begin
+        FKeyFrames[iKFCut] := FKeyFrames[iKFCut - kfCutCnt];
+        FKeyFrames[iKFCut].Index := iKFCut;
+      end;
+
+      for iKFCut := 0 to kfCutCnt - 1 do
+      begin
+        KFCut := TKeyFrame.Create(Self, kfIdx, KF.StartFrame + KF.FrameCount * iKFCut div (kfCutCnt + 1), KF.StartFrame + KF.FrameCount * (iKFCut + 1) div (kfCutCnt + 1) - 1);
+        KFCut.Reason := kfrLength;
+
+        for frmIdx := KFCut.StartFrame to KFCut.EndFrame do
+          FFrames[frmIdx].PKeyFrame := KFCut;
+
+        FKeyFrames[kfIdx] := KFCut;
+        Inc(kfIdx);
+      end;
+
+      KF.FrameCount -= KF.FrameCount * kfCutCnt div (kfCutCnt + 1);
+      KF.StartFrame := KF.EndFrame - (KF.FrameCount - 1);
+    end;
+
+    Inc(kfIdx);
   end;
+
+  KF := nil;
+  prevLastFrame := -1;
+  for kfIdx := 0 to High(FKeyFrames) do
+  begin
+    KF := FKeyFrames[kfIdx];
+    WriteLn('KF: ', KF.StartFrame:8, ' (', KF.Index:3, ') FCnt: ', KF.FrameCount:3, ' Reason: ', Copy(GetEnumName(TypeInfo(TKeyFrameReason), Ord(KF.Reason)), 4));
+    Assert(KF.Index = kfIdx);
+    Assert(KF.StartFrame = prevLastFrame + 1);
+    Assert(KF.EndFrame = KF.StartFrame + KF.FrameCount - 1);
+    for frmIdx := KF.StartFrame to KF.EndFrame do
+      Assert(FFrames[frmIdx].PKeyFrame = KF);
+    prevLastFrame := KF.EndFrame;
+  end;
+  Assert(not Assigned(KF) or (KF.EndFrame = High(FFrames)));
 end;
 
 type
@@ -4762,7 +4816,7 @@ begin
 
   ShotTransMaxSecondsPerKF := 5.0; // maximum seconds between keyframes
   ShotTransMinSecondsPerKF := 1/3; // minimum seconds between keyframes
-  ShotTransCorrelLoThres := 0.8;   // interframe pearson correlation low limit
+  ShotTransCorrelLoThres := 0.75;  // interframe pearson correlation low limit
 end;
 
 procedure TTilingEncoder.Test;
