@@ -20,7 +20,7 @@ type
   TCroppingMode = (cmZoom, cmLetterbox, cmPanAndScan);
 
 const
-  cEncoderStepLen: array[TEncoderStep] of Integer = ({esAll} -1, {esLoad} 5, {esPredict} 1, {esReduce} 3, {esPreparePalettes} 3, {esDither} 3, {esReindex1} 3, {esReconstruct} 2, {esReindex2} 3, {esSave} 1);
+  cEncoderStepLen: array[TEncoderStep] of Integer = ({esAll} -1, {esLoad} 5, {esPredict} 1, {esReduce} 3, {esPreparePalettes} 4, {esDither} 2, {esReindex1} 3, {esReconstruct} 2, {esReindex2} 3, {esSave} 1);
 
 type
   // GliGli's TileMotion header structs and commands
@@ -2495,6 +2495,8 @@ procedure TTilingEncoder.PreparePalettes;
     FKeyFrames[kfIdx].DoQuantization(palIdx);
   end;
 
+var
+  iKF: Integer;
 begin
   if Length(FFrames) = 0 then
     Exit;
@@ -2513,6 +2515,11 @@ begin
   OptimizePalettes;
 
   ProgressRedraw(3, 'OptimizePalettes');
+
+  for iKF := 0 to High(FKeyFrames) do
+    FKeyFrames[iKF].MakeShadowPalettes;
+
+  ProgressRedraw(4, 'MakeShadowPalettes');
 end;
 
 procedure TTilingEncoder.Dither;
