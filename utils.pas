@@ -31,6 +31,7 @@ const
   cMDPaletteCount = 4;
   cMDPaletteSize = 15;
   cMDBitsPerComp = 3;
+  cMDCompMaxValue = (1 shl cMDBitsPerComp) - 1;
   cMDShadowLevel = 128;
 
   cLumaDiv = cRedMul + cGreenMul + cBlueMul;
@@ -252,6 +253,7 @@ procedure BlendRGB(x, y, alpha, weight: Integer; alphaShift, weightShift: Byte; 
 function BlendRGB(x, y, alpha, weight: Integer; alphaShift, weightShift: Byte): Integer;
 function Posterize(v: Byte; cvt: Integer): Byte; inline;
 function PosterizeBpc(v, bpc: Byte): Byte; inline;
+function DeltaE2000Sq(const L1, A1, B1, L2, A2, B2: Double): Double;
 function CompareEuclideanDCTPtr(pa, pb: PDCTScalar): Cardinal;
 function CompareEuclideanDCTPtr_asm(pa_rcx, pb_rdx: PDCTScalar): Cardinal; register; assembler;
 function CompareEuclidean(a, b: PFloat; size: Integer): Double; inline;
@@ -540,7 +542,7 @@ begin
   v := bv / 255.0;
 end;
 
-procedure RGBToLAB(ir, ig, ib: Integer; out ol, oa, ob: TFloat); inline;
+procedure RGBToLAB(ir, ig, ib: Integer; out ol, oa, ob: TFloat);
 var
   r, g, b, x, y, z: TFloat;
 begin
@@ -578,7 +580,7 @@ begin
   ob := 200 * (y - z);
 end;
 
-procedure RGBToLAB(r, g, b: TFloat; out ol, oa, ob: TFloat); inline;
+procedure RGBToLAB(r, g, b: TFloat; out ol, oa, ob: TFloat);
 var
   ll, aa, bb: TFloat;
 begin
@@ -728,6 +730,125 @@ end;
 function PosterizeBpc(v, bpc: Byte): Byte; inline;
 begin
   Result := Posterize(v, (1 shl bpc) - 1);
+end;
+
+function Pow7(const x: Double): Double; inline;
+begin
+  Result := x * x * x * x * x * x * x;
+end;
+
+// from https://github.com/grymmjack/rez2ans/blob/3e195902182a787435beded8d9286e926ac56490/source/windows-latest/unit1.pas#L3754
+function DeltaE2000Sq(const L1, A1, B1, L2, A2, B2: Double): Double;
+// CIEDE2000 squared distance. Returns DeltaE00^2 to avoid a sqrt at call sites.
+const
+  POW25_7 = 6103515625.0; // 25^7
+var
+  C1, C2, Cbar, G: Double;
+  a1p, a2p: Double;
+  C1p, C2p, Cbarp: Double;
+  h1p, h2p, hbarp: Double;
+  dLp, dCp: Double;
+  dhp: Double;
+  Lbarp: Double;
+  T: Double;
+  dTheta: Double;
+  Rc: Double;
+  Sl, Sc, Sh: Double;
+  Rt: Double;
+  dLterm, dCterm, dHterm: Double;
+  hpDiff: Double;
+  tmp: Double;
+begin
+  C1 := Sqrt(A1 * A1 + B1 * B1);
+  C2 := Sqrt(A2 * A2 + B2 * B2);
+  Cbar := (C1 + C2) * 0.5;
+
+  tmp := Pow7(Cbar);
+  if tmp <= 0 then
+    G := 0.0
+  else
+    G := 0.5 * (1.0 - Sqrt(tmp / (tmp + POW25_7)));
+
+  a1p := (1.0 + G) * A1;
+  a2p := (1.0 + G) * A2;
+
+  C1p := Sqrt(a1p * a1p + B1 * B1);
+  C2p := Sqrt(a2p * a2p + B2 * B2);
+  Cbarp := (C1p + C2p) * 0.5;
+
+  if C1p <= 1e-12 then
+    h1p := 0.0
+  else
+  begin
+    h1p := ArcTan2(B1, a1p) * 180.0 / Pi;
+    if h1p < 0.0 then h1p := h1p + 360.0;
+  end;
+
+  if C2p <= 1e-12 then
+    h2p := 0.0
+  else
+  begin
+    h2p := ArcTan2(B2, a2p) * 180.0 / Pi;
+    if h2p < 0.0 then h2p := h2p + 360.0;
+  end;
+
+  dLp := L2 - L1;
+  dCp := C2p - C1p;
+
+  if (C1p * C2p) <= 1e-12 then
+    dhp := 0.0
+  else
+  begin
+    hpDiff := h2p - h1p;
+    if hpDiff > 180.0 then hpDiff := hpDiff - 360.0
+    else if hpDiff < -180.0 then hpDiff := hpDiff + 360.0;
+    dhp := hpDiff;
+  end;
+
+  dHp := 2.0 * Sqrt(C1p * C2p) * Sin(DegToRad(dhp * 0.5));
+
+  Lbarp := (L1 + L2) * 0.5;
+
+  if (C1p * C2p) <= 1e-12 then
+    hbarp := h1p + h2p
+  else
+  begin
+    hpDiff := Abs(h1p - h2p);
+    if hpDiff <= 180.0 then
+      hbarp := (h1p + h2p) * 0.5
+    else if (h1p + h2p) < 360.0 then
+      hbarp := (h1p + h2p + 360.0) * 0.5
+    else
+      hbarp := (h1p + h2p - 360.0) * 0.5;
+  end;
+
+  T :=
+    1.0
+    - 0.17 * Cos(DegToRad(hbarp - 30.0))
+    + 0.24 * Cos(DegToRad(2.0 * hbarp))
+    + 0.32 * Cos(DegToRad(3.0 * hbarp + 6.0))
+    - 0.20 * Cos(DegToRad(4.0 * hbarp - 63.0));
+
+  dTheta := 30.0 * Exp(-Sqr((hbarp - 275.0) / 25.0));
+
+  tmp := Pow7(Cbarp);
+  if tmp <= 0 then
+    Rc := 0.0
+  else
+    Rc := 2.0 * Sqrt(tmp / (tmp + POW25_7));
+
+  Sl := 1.0 + (0.015 * Sqr(Lbarp - 50.0)) / Sqrt(20.0 + Sqr(Lbarp - 50.0));
+  Sc := 1.0 + 0.045 * Cbarp;
+  Sh := 1.0 + 0.015 * Cbarp * T;
+
+  Rt := -Sin(DegToRad(2.0 * dTheta)) * Rc;
+
+  dLterm := dLp / Sl;
+  dCterm := dCp / Sc;
+  dHterm := dHp / Sh;
+
+  Result := dLterm * dLterm + dCterm * dCterm + dHterm * dHterm + Rt * dCterm * dHterm;
+  if Result < 0.0 then Result := 0.0;
 end;
 
 function CompareEuclideanDCTPtr(pa, pb: PDCTScalar): Cardinal;
