@@ -11,7 +11,7 @@ interface
 uses
   windows, Classes, SysUtils, strutils, types, Math, FileUtil, typinfo, zstream, IniFiles, Graphics,
   IntfGraphics, FPimage, FPCanvas, FPWritePNG, GraphType, fgl, bufstream,
-  tbbmalloc, extern, utils, powell, mtpool, ParallelMiniBatchKMeans;
+  tbbmalloc, extern, utils, powell, mtpool;
 type
   TEncoderStep = (esAll = -1, esLoad = 0, esPredict, esReduce, esPreparePalettes, esDither, esReindex1, esReconstruct, esReindex2, esSave);
   TKeyFrameReason = (kfrNone, kfrManual, kfrLength, kfrDecorrelation, kfrEuclidean);
@@ -504,11 +504,11 @@ type
 
     procedure ConvertToCpnPixels(const ATile: TTile; FromPal, UseLAB, VMirror, HMirror: Boolean; const APalette: TIntegerDynArray; out ACpnPixels: TCpnPixels); inline;
     procedure ComputeCpnPixelsPsyVisFeatures(const ACpnPixel: TCpnPixels; Mode: TPsyVisMode; ColorCpns: Integer; ADCT: PDCTScalar); inline;
-    procedure ComputeCpnPixelsPsyVisFeatures(const ACpnPixel: TCpnPixels; Mode: TPsyVisMode; ColorCpns: Integer; ADCT: PDouble); inline;
+    procedure ComputeCpnPixelsPsyVisFeaturesDouble(const ACpnPixel: TCpnPixels; Mode: TPsyVisMode; ColorCpns: Integer; ADCT: PDouble); inline;
 
     procedure ComputeTilePsyVisFeatures(const ATile: TTile; Mode: TPsyVisMode; FromPal, UseLAB, VMirror, HMirror: Boolean;
      ColorCpns: Integer; const APalette: TIntegerDynArray; ADCT: PDCTScalar); inline; overload;
-    procedure ComputeTilePsyVisFeatures(const ATile: TTile; Mode: TPsyVisMode; FromPal, UseLAB, VMirror, HMirror: Boolean;
+    procedure ComputeTilePsyVisFeaturesDouble(const ATile: TTile; Mode: TPsyVisMode; FromPal, UseLAB, VMirror, HMirror: Boolean;
      ColorCpns: Integer; const APalette: TIntegerDynArray; ADCT: PDouble); inline; overload;
     procedure ComputeInvTilePsyVisFeatures(DCT: PDouble; Mode: TPsyVisMode; UseLAB: Boolean; ColorCpns: Integer; var ATile: TTile);
 
@@ -1107,7 +1107,7 @@ var
   YakmoDSIdx: Integer;
   YakmoDataset: TDoubleDynArray2;
 
-  procedure DoDCT(ATile: PTile; var TMI: TTileMapItem);
+  procedure DoDCT(ATile: PTile);
   var
     dsIdx: Integer;
     CpnPixels: TCpnPixels;
@@ -1117,7 +1117,7 @@ var
     dsIdx := InterLockedIncrement(YakmoDSIdx);
 
     Encoder.ConvertToCpnPixels(ATile^, False, True, False, False, nil, CpnPixels);
-    Encoder.ComputeCpnPixelsPsyVisFeatures(CpnPixels, Encoder.DitheringMode, cColorCpns, @YakmoDataset[dsIdx, 0]);
+    Encoder.ComputeCpnPixelsPsyVisFeaturesDouble(CpnPixels, Encoder.DitheringMode, cColorCpns, @YakmoDataset[dsIdx, 0]);
   end;
 
 var
@@ -1148,27 +1148,20 @@ begin
 
       Frame.AcquireFrameTiles;
       try
-        for sy := 0 to Encoder.FTileMapHeight - 1 do
-          for sx := 0 to Encoder.FTileMapWidth - 1 do
-          begin
-            iFT := sy * Encoder.FTileMapWidth + sx;
-            DoDCT(Frame.FrameTiles[iFT], Frame.TileMap[sy, sx]);
-          end;
+        for iFT := 0 to Encoder.FTileMapSize - 1 do
+          DoDCT(Frame.FrameTiles[iFT]);
       finally
         Frame.ReleaseFrameTiles;
       end;
     end;
     Assert(YakmoDSIdx = DSLen - 1);
 
-    if Encoder.PaletteCountSetting > 1 then
-    begin
-      Yakmo := yakmo_create(Encoder.PaletteCountSetting, 1, cYakmoMaxIterations, 1, 0, 0, 1);
-      try
-        yakmo_load_train_data(Yakmo, DSLen, cTileDCTSize, PPDouble(@YakmoDataset[0]));
-        yakmo_train_on_data(Yakmo, @YakmoClusters[0]);
-      finally
-        yakmo_destroy(Yakmo);
-      end;
+    Yakmo := yakmo_create(Encoder.PaletteCountSetting, 1, cYakmoMaxIterations, 1, 0, 0, 1);
+    try
+      yakmo_load_train_data(Yakmo, DSLen, cTileDCTSize, PPDouble(@YakmoDataset[0]));
+      yakmo_train_on_data(Yakmo, @YakmoClusters[0]);
+    finally
+      yakmo_destroy(Yakmo);
     end;
   end
   else
@@ -1208,6 +1201,9 @@ begin
         TMI := @Frame.TileMap[sy, sx];
 
         TMI^.PalIdx := PalIdxLUT[YakmoClusters[YakmoDSIdx]];
+
+        if TMI^.TileIdx >= 0 then
+          Encoder.FTiles[TMI^.TileIdx]^.PalIdx := TMI^.PalIdx;
       end;
   end;
   Assert(YakmoDSIdx = DSLen - 1);
@@ -1217,12 +1213,15 @@ function TKeyFrame.BuildQuantizeDataset(APalIdx: Integer): TDoubleDynArray2;
 const
   cFeatureCount = 3;
 var
-  di, ty, tx, sy, sx, iFrm, DSLen: Integer;
+  di, ty, tx, sy, sx, iTile, iFrm, DSLen: Integer;
   rr, gg, bb: Integer;
   Frame: TFrame;
   TMI: PTileMapItem;
   Tile: PTile;
+  TileUsage: TBooleanDynArray;
 begin
+  SetLength(TileUsage, Length(Encoder.FTiles));
+
   DSLen := 0;
   for iFrm := StartFrame to EndFrame do
   begin
@@ -1233,8 +1232,11 @@ begin
       begin
         TMI := @Frame.TileMap[sy, sx];
 
-        if TMI^.PalIdx mod Encoder.FPaletteCountSetting = APalIdx then
+        if (TMI^.TileIdx >= 0) and (TMI^.PalIdx = APalIdx) and not TileUsage[TMI^.TileIdx] then
+        begin
+          TileUsage[TMI^.TileIdx] := True;
           Inc(DSLen, sqr(cTileWidth));
+        end;
       end;
   end;
 
@@ -1244,35 +1246,22 @@ begin
   SetLength(Result, DSLen, cFeatureCount);
 
   di := 0;
-  for iFrm := StartFrame to EndFrame do
+  for iTile := 0 to High(Encoder.FTiles) do
   begin
-    Frame := Encoder.FFrames[iFrm];
+    Tile := Encoder.FTiles[iTile];
 
-    Frame.AcquireFrameTiles;
-    try
-      for sy := 0 to Encoder.FTileMapHeight - 1 do
-        for sx := 0 to Encoder.FTileMapWidth - 1 do
+    if TileUsage[iTile] then
+    begin
+      for ty := 0 to cTileWidth - 1 do
+        for tx := 0 to cTileWidth - 1 do
         begin
-          TMI := @Frame.TileMap[sy, sx];
+          FromRGB(Tile^.RGBPixels[ty, tx], rr, gg, bb);
 
-          if TMI^.PalIdx mod Encoder.FPaletteCountSetting = APalIdx then
-          begin
-            Tile := Frame.FrameTiles[sy * Encoder.FTileMapWidth + sx];
-
-            for ty := 0 to cTileWidth - 1 do
-              for tx := 0 to cTileWidth - 1 do
-              begin
-                FromRGB(Tile^.RGBPixels[ty, tx], rr, gg, bb);
-
-                Result[di, 0] := rr;
-                Result[di, 1] := gg;
-                Result[di, 2] := bb;
-                Inc(di);
-              end;
-          end;
+          Result[di, 0] := rr;
+          Result[di, 1] := gg;
+          Result[di, 2] := bb;
+          Inc(di);
         end;
-    finally
-      Frame.ReleaseFrameTiles;
     end;
   end;
   Assert(di = DSLen);
@@ -1282,7 +1271,7 @@ procedure TKeyFrame.QuantizeUsingYakmo(const ADataset: TDoubleDynArray2; APalIdx
 const
   cFeatureCount = 3;
 var
-  i, j, DSLen: Integer;
+  iCol, DSLen: Integer;
   rr, gg, bb: Integer;
   Centroids: TDoubleDynArray2;
   Clusters: TIntegerDynArray;
@@ -1292,8 +1281,8 @@ var
 begin
   DetailedPal := Palettes[APalIdx].DetailedPalette;
 
-  for i := 0 to DetailedPal.Count - 1 do
-    Dispose(DetailedPal[i]);
+  for iCol := 0 to DetailedPal.Count - 1 do
+    Dispose(DetailedPal[iCol]);
   DetailedPal.Clear;
 
   DSLen := Length(ADataset);
@@ -1319,17 +1308,17 @@ begin
 
   // retrieve palette data
 
-  for i := 0 to AColorCount - 1 do
+  for iCol := 0 to AColorCount - 1 do
   begin
     New(DetailedCol);
 
-    DetailedCol^.Active := not IsNan(Centroids[i, 0]) and not IsNan(Centroids[i, 1]) and not IsNan(Centroids[i, 2]);
+    DetailedCol^.Active := not IsNan(Centroids[iCol, 0]) and not IsNan(Centroids[iCol, 1]) and not IsNan(Centroids[iCol, 2]);
 
     if DetailedCol^.Active then
     begin
-      rr := EnsureRange(Round(Centroids[i, 0]), 0, cCompMaxValue);
-      gg := EnsureRange(Round(Centroids[i, 1]), 0, cCompMaxValue);
-      bb := EnsureRange(Round(Centroids[i, 2]), 0, cCompMaxValue);
+      rr := EnsureRange(Round(Centroids[iCol, 0]), 0, cCompMaxValue);
+      gg := EnsureRange(Round(Centroids[iCol, 1]), 0, cCompMaxValue);
+      bb := EnsureRange(Round(Centroids[iCol, 2]), 0, cCompMaxValue);
       DetailedCol^.RGB := ToRGB(rr, gg, bb);
     end
     else
@@ -1350,22 +1339,39 @@ const
 
   procedure PosterizePalette(DPal: TDetailedPalette);
   var
-    i: Integer;
-    rr, gg, bb: Byte;
+    iCol: Integer;
+    ir, ig, ib, rr, gg, bb: Integer;
+    l, a, b, lll, aaa, bbb, best, v: TFloat;
     DPItem: PDetailedColor;
   begin
-    for i := 0 to DPal.Count - 1 do
+    for iCol := 0 to DPal.Count - 1 do
     begin
-      DPItem := DPal[i];
+      DPItem := DPal[iCol];
 
       FromRGB(DPItem^.RGB, rr, gg, bb);
+      RGBToLAB(rr, gg, bb, l, a, b);
 
-      rr := PosterizeBpc(rr, APosterizeBpc);
-      gg := PosterizeBpc(gg, APosterizeBpc);
-      bb := PosterizeBpc(bb, APosterizeBpc);
+      best := Infinity;
+      for ib := 0 to cMDCompMaxValue do
+        for ig := 0 to cMDCompMaxValue do
+          for ir := 0 to cMDCompMaxValue do
+          begin
+            rr := (ir * cCompMaxValue) div cMDCompMaxValue;
+            gg := (ig * cCompMaxValue) div cMDCompMaxValue;
+            bb := (ib * cCompMaxValue) div cMDCompMaxValue;
 
-      DPItem^.RGB := ToRGB(rr, gg, bb);
+            RGBToLAB(rr, gg, bb, lll, aaa, bbb);
 
+            v := DeltaE2000Sq(l, a, b, lll, aaa, bbb);
+
+            if v < best then
+            begin
+              best := v;
+              DPItem^.RGB := ToRGB(rr, gg, bb);
+            end;
+          end;
+
+      FromRGB(DPItem^.RGB, rr, gg, bb);
       RGBToHSV(rr, gg, bb, DPItem^.Hue, DPItem^.Sat, DPItem^.Val);
       DPItem^.Luma := ToLuma(rr, gg, bb);
     end;
@@ -1436,6 +1442,8 @@ begin
 
   until (uniqueColCount >= Encoder.FPaletteSize) or (pbColCount >= Encoder.FPaletteSize shl 2);
 
+  Assert(bestUniqueColCount <= Encoder.FPaletteSize);
+
   // call appropriate method
 
   QuantizeUsingYakmo(Dataset, APalIdx, bestPbColCount);
@@ -1460,6 +1468,7 @@ begin
     prevCol := col;
   end;
   DPal.Pack;
+  Assert(DPal.Count = bestUniqueColCount);
 
   // ensure enough colors (stuff with commmon colors)
 
@@ -2545,44 +2554,12 @@ procedure TTilingEncoder.Dither;
   end;
 
 var
-  iFrm, iKF, iPal, iTile, sy, sx, bestKFIdx, best: Integer;
-  Frame: TFrame;
-  TMI: PTileMapItem;
-  TileKFCnt: TIntegerDynArray2;
+  iKF, iPal: Integer;
 begin
   if Length(FFrames) = 0 then
     Exit;
 
   ProgressRedraw(0, '', esDither);
-
-  SetLength(TileKFCnt, Length(FTiles), Length(FKeyFrames));
-  for iFrm := 0 to High(FFrames) do
-  begin
-    Frame := FFrames[iFrm];
-
-    for sy := 0 to FTileMapHeight - 1 do
-      for sx := 0 to FTileMapWidth - 1 do
-      begin
-        TMI := @Frame.TileMap[sy, sx];
-
-        if (TMI^.TileIdx > 0) and (TMI^.PalIdx > 0) then
-          Inc(TileKFCnt[TMI^.TileIdx, Frame.PKeyFrame.Index]);
-      end;
-  end;
-
-  for iTile := 0 to High(FTiles) do
-  begin
-    bestKFIdx := -1;
-    best := -1;
-    for iKF := 0 to High(FKeyFrames) do
-      for iPal := 0 to PaletteCount - 1 do
-      if TileKFCnt[iTile, iKF] > best then
-      begin
-        best := TileKFCnt[iTile, iKF];
-        bestKFIdx := iKF;
-      end;
-    FTiles[iTile]^.KFIndex := bestKFIdx;
-  end;
 
   // build ditherers
   for iKF := 0 to High(FKeyFrames) do
@@ -2632,7 +2609,7 @@ begin
       acc += Frame.InterframeMSE;
     end;
 
-    acc := EqualQualityTileCount(FTileMapSize * KF.FrameCount * Sqrt(DivDef(acc, KF.FrameCount - 1, acc)));
+    acc := EqualQualityTileCount(FTileMapSize * KF.FrameCount * Sqrt(DivDef(acc, KF.FrameCount - 1, 1.0)));
 
     KFWeight[iKF] := acc;
 
@@ -2670,7 +2647,7 @@ begin
       try
         for iFT := 0 to FTileMapSize - 1 do
         begin
-          ComputeTilePsyVisFeatures(Frame.FrameTiles[iFT]^, pvsPSNRHVS, False, False, False, False, cColorCpns, nil, @Dataset[dsIdx, 0]);
+          ComputeTilePsyVisFeaturesDouble(Frame.FrameTiles[iFT]^, pvsPSNRHVS, False, False, False, False, cColorCpns, nil, @Dataset[dsIdx, 0]);
           Weights[dsIdx] := IfThen(Frame.PKeyFrame.StartFrame = iFrm, 2, 1);
           Inc(dsIdx);
         end;
@@ -2705,7 +2682,7 @@ begin
           else
             DCT[iDCT] := Centroids[iCentroid, iDCT];
 
-        ComputeInvTilePsyVisFeatures(@DCT[0], pvsPSNRHVS,  False, cColorCpns, T^);
+        ComputeInvTilePsyVisFeatures(@DCT[0], pvsPSNRHVS, False, cColorCpns, T^);
       end;
 
       clusIdx := 0;
@@ -2718,6 +2695,7 @@ begin
             Inc(FTiles[tIdx]^.UseCount);
             Inc(clusIdx);
           end;
+      Assert(dsIdx = Length(Dataset));
 
       startTile += Length(Centroids);
     finally
@@ -3605,7 +3583,7 @@ begin
       end;
 end;
 
-procedure TTilingEncoder.ComputeCpnPixelsPsyVisFeatures(const ACpnPixel: TCpnPixels; Mode: TPsyVisMode; ColorCpns: Integer; ADCT: PDouble);
+procedure TTilingEncoder.ComputeCpnPixelsPsyVisFeaturesDouble(const ACpnPixel: TCpnPixels; Mode: TPsyVisMode; ColorCpns: Integer; ADCT: PDouble);
 var
   u, v, cpn: Integer;
   z: Double;
@@ -3636,13 +3614,13 @@ begin
   ComputeCpnPixelsPsyVisFeatures(LocalCpnPixels, Mode, ColorCpns, @ADCT[0]);
 end;
 
-procedure TTilingEncoder.ComputeTilePsyVisFeatures(const ATile: TTile; Mode: TPsyVisMode; FromPal, UseLAB, VMirror,
+procedure TTilingEncoder.ComputeTilePsyVisFeaturesDouble(const ATile: TTile; Mode: TPsyVisMode; FromPal, UseLAB, VMirror,
   HMirror: Boolean; ColorCpns: Integer; const APalette: TIntegerDynArray; ADCT: PDouble);
 var
   LocalCpnPixels: TCpnPixels;
 begin
   ConvertToCpnPixels(ATile, FromPal, UseLAB, VMirror, HMirror, APalette, LocalCpnPixels);
-  ComputeCpnPixelsPsyVisFeatures(LocalCpnPixels, Mode, ColorCpns, @ADCT[0]);
+  ComputeCpnPixelsPsyVisFeaturesDouble(LocalCpnPixels, Mode, ColorCpns, @ADCT[0]);
 end;
 
 procedure TTilingEncoder.ComputeInvTilePsyVisFeatures(DCT: PDouble; Mode: TPsyVisMode; UseLAB: Boolean; ColorCpns: Integer;
@@ -4842,7 +4820,7 @@ begin
     for j := 0 to cTileWidth - 1 do
       T^.RGBPixels[i, j] := ToRGB(i*8, j * 32, i * j);
 
-  ComputeTilePsyVisFeatures(T^, pvsDCT, False, False, False, False, cColorCpns, nil, @DCT[0]);
+  ComputeTilePsyVisFeaturesDouble(T^, pvsDCT, False, False, False, False, cColorCpns, nil, @DCT[0]);
   ComputeInvTilePsyVisFeatures(@DCT[0], pvsDCT, False, cColorCpns, T2^);
 
   //for i := 0 to 7 do
@@ -4856,12 +4834,12 @@ begin
 
   Assert(CompareMem(T^.GetRGBPixelsPtr, T2^.GetRGBPixelsPtr, SizeOf(TRGBPixels)), 'DCT/InvDCT mismatch');
 
-  ComputeTilePsyVisFeatures(T^, pvsWeightedDCT, False, False, False, False, cColorCpns, nil, @DCT[0]);
+  ComputeTilePsyVisFeaturesDouble(T^, pvsWeightedDCT, False, False, False, False, cColorCpns, nil, @DCT[0]);
   ComputeInvTilePsyVisFeatures(@DCT[0], pvsWeightedDCT, False, cColorCpns, T2^);
 
   Assert(CompareMem(T^.GetRGBPixelsPtr, T2^.GetRGBPixelsPtr, SizeOf(TRGBPixels)), 'QWeighted DCT/InvDCT mismatch');
 
-  ComputeTilePsyVisFeatures(T^, pvsPSNRHVS, False, False, False, False, cColorCpns, nil, @DCT[0]);
+  ComputeTilePsyVisFeaturesDouble(T^, pvsPSNRHVS, False, False, False, False, cColorCpns, nil, @DCT[0]);
   ComputeInvTilePsyVisFeatures(@DCT[0], pvsPSNRHVS, False, cColorCpns, T2^);
 
   Assert(CompareMem(T^.GetRGBPixelsPtr, T2^.GetRGBPixelsPtr, SizeOf(TRGBPixels)), 'PSNRHVS/InvPSNRHVS mismatch');
