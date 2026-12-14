@@ -1029,7 +1029,7 @@ begin
       err := CompareEuclideanDCTPtr_asm(cur, prev);
       err += pPenalty^;
 
-      if err < best then
+      if err <= best then
       begin
         best := err;
         state^.Error := err;

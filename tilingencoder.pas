@@ -1845,11 +1845,11 @@ end;
 procedure TFrame.PredictTileMotion(ARadius, ABackBufferOffset, ADY, ADX: Integer; ATMI: PTileMapItem; const ADCT: TDCT;
   const ADCTs: TDCTDynArray2; const APenaltyLUT: TCardinalDynArray);
 var
-  iPal, oy, yx, penLutMidOff, penLutWH: Integer;
+  iPal, oy, yx, penLutXOff, penLutYOff, penLutW: Integer;
   state: TDCTCribbleState;
   PrevDCTPtr: PDCTScalar;
 begin
-  state.Error := ATMI^.Error;
+  state.Error := High(Cardinal);
   state.Y := MaxInt;
   state.X := MaxInt;
   state.DY := ADY;
@@ -1858,11 +1858,12 @@ begin
 
   GetPredictExtents(ARadius, state.DY, state.DX, state.oxmn, state.oxmx, state.oymn, state.oymx);
 
-  penLutMidOff := ARadius + 1;
-  penLutWH := penLutMidOff shl 1;
+  penLutXOff := (ARadius + 1) * 2;
+  penLutYOff := ARadius + 1;
+  penLutW := penLutXOff shl 1;
   for iPal := 0 to High(PKeyFrame.Palettes) do
   begin
-    state.PenaltyLUT := @APenaltyLUT[(penLutMidOff + (state.oymn - ADY)) * penLutWH + penLutMidOff];
+    state.PenaltyLUT := @APenaltyLUT[(penLutYOff + (state.oymn - ADY)) * penLutW + penLutXOff];
 
     for oy := state.oymn to state.oymx do
     begin
@@ -1871,11 +1872,11 @@ begin
 
       CribbleEuclideanDCTPtr(ADCT, PrevDCTPtr, @state, oy, iPal);
 
-      Inc(state.PenaltyLUT, penLutWH);
+      Inc(state.PenaltyLUT, penLutW);
     end;
   end;
 
-  if state.Error < ATMI^.Error then
+  if state.Error <= ATMI^.Error then
   begin
     ATMI^.IsPredicted := True;
     ATMI^.TileIdx := -1;
@@ -1979,7 +1980,7 @@ var
   end;
 
 var
-  x, y, penLutMidOff, penLutWH: Integer;
+  x, y, penLutXOff, penLutYOff, penLutW, penLutH: Integer;
   pPenalty: PCardinal;
 begin
   Assert(ARadius >= 0);
@@ -1990,14 +1991,16 @@ begin
 
   Dec(ARadius);
 
-  penLutMidOff := ARadius + 1;
-  penLutWH := penLutMidOff shl 1;
-  SetLength(PenaltyLUT, Sqr(penLutWH));
+  penLutXOff := (ARadius + 1) * 2;
+  penLutYOff := ARadius + 1;
+  penLutW := penLutXOff shl 1;
+  penLutH := penLutYOff shl 1;
+  SetLength(PenaltyLUT, penLutW * penLutH);
   pPenalty := @PenaltyLUT[0];
-  for x := 0 to penLutWH - 1 do
-    for y := 0 to penLutWH - 1 do
+  for y := 0 to penLutH - 1 do
+    for x := 0 to penLutW - 1 do
     begin
-      pPenalty^ := ApplyMotionPredictionPenalty(x, y, penLutMidOff, penLutMidOff, ABackBufferOffset);
+      pPenalty^ := ApplyMotionPredictionPenalty(x, y, penLutXOff, penLutYOff, ABackBufferOffset);
       Inc(pPenalty);
     end;
 
