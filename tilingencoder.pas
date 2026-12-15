@@ -2774,7 +2774,7 @@ begin
           Frame.Reconstruct(MTPool, FrameBuffer);
 
           if not isKFFF then
-            for iBuf := 1 to Min(FMotionPredictMaxBufferedFrames, frmRelIdx) do
+            for iBuf := Min(FMotionPredictMaxBufferedFrames, frmRelIdx) downto 1 do
               Frame.Predict(MTPool, FMotionPredictRadius, iBuf, DCTBuffer, FrameBuffer);
 
           Frame.PredictedBlit(MTPool, FrameBuffer);
@@ -4815,7 +4815,7 @@ begin
   PaletteCountSetting := cMDPaletteCount;
 
   MotionPredictRadius := 16;
-  MotionPredictMaxBufferedFrames := 1;
+  MotionPredictMaxBufferedFrames := 2;
 
   GlobalTilingQualityBasedTileCount := 2.0;
   GlobalTilingTileCount := 0; // after GlobalTilingQualityBasedTileCount because has priority

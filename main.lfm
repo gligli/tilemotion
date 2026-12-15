@@ -299,9 +299,6 @@ object MainForm: TMainForm
             '4'
             '8'
             '16'
-            '32'
-            '64'
-            '128'
           )
           ReadOnly = True
           TabOrder = 11
@@ -316,6 +313,7 @@ object MainForm: TMainForm
           ItemHeight = 15
           Items.Strings = (
             '1'
+            '2'
           )
           ReadOnly = True
           Style = csDropDownList
