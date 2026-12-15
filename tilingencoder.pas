@@ -1805,8 +1805,8 @@ procedure TFrame.GetPredictExtents(ARadius, ADY, ADX: Integer; out oxmn, oxmx, o
 begin
   oymn := Max(0, ADY - ARadius - 1);
   oymx := Min(Encoder.FScreenHeight - cTileWidth, ADY + ARadius);
-  oxmn := Max(0, ADX - ARadius * 2 - 1);
-  oxmx := Min(Encoder.FScreenWidth - cTileWidth, ADX + ARadius * 2);
+  oxmn := Max(0, ADX - ARadius - 1);
+  oxmx := Min(Encoder.FScreenWidth - cTileWidth, ADX + ARadius);
 end;
 
 procedure TFrame.PrepareDCTs(AMTPool: TMTPool; const ADCTs: TDCTDynArray2; const ABuffer: TByteDynArray2);
@@ -1858,7 +1858,7 @@ begin
 
   GetPredictExtents(ARadius, state.DY, state.DX, state.oxmn, state.oxmx, state.oymn, state.oymx);
 
-  penLutXOff := (ARadius + 1) * 2;
+  penLutXOff := ARadius + 1;
   penLutYOff := ARadius + 1;
   penLutW := penLutXOff shl 1;
   for iPal := 0 to High(PKeyFrame.Palettes) do
@@ -1991,7 +1991,7 @@ begin
 
   Dec(ARadius);
 
-  penLutXOff := (ARadius + 1) * 2;
+  penLutXOff := ARadius + 1;
   penLutYOff := ARadius + 1;
   penLutW := penLutXOff shl 1;
   penLutH := penLutYOff shl 1;
