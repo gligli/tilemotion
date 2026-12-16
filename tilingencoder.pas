@@ -360,7 +360,7 @@ type
     Palettes: TPaletteArray;
 
     ReconstructFramesLeft: Integer;
-    ReconstructErrCml: UInt64;
+    ReconstructPSNRCml: Double;
     ReconstructLock: TSpinlock;
     ReconstructPSNR: Double;
 
@@ -1560,22 +1560,22 @@ end;
 procedure TKeyFrame.LogPSNR;
 var
   kfIdx: Integer;
-  errCml: UInt64;
+  psnrCml: Double;
 begin
   InterLockedDecrement(ReconstructFramesLeft);
   if ReconstructFramesLeft <= 0 then
   begin
-    ReconstructPSNR := EuclideanToPSNR(ReconstructErrCml / (Encoder.FTileMapSize * FrameCount));
+    ReconstructPSNR := ReconstructPSNRCml / (Encoder.FTileMapSize * FrameCount);
     WriteLn('KF: ', StartFrame:8, ' PSNR-HVS: ', ReconstructPSNR:12:6, ' (by tile)');
 
     InterLockedDecrement(Encoder.FKeyFramesLeft);
     if Encoder.FKeyFramesLeft <= 0 then
     begin
-      errCml := 0;
+      psnrCml := 0;
       for kfIdx := 0 to High(Encoder.FKeyFrames) do
-        errCml += Encoder.FKeyFrames[kfIdx].ReconstructErrCml;
+        psnrCml += Encoder.FKeyFrames[kfIdx].ReconstructPSNRCml;
 
-      Encoder.FReconstructPSNR := EuclideanToPSNR(errCml / (Encoder.FTileMapSize * Length(Encoder.FFrames)));
+      Encoder.FReconstructPSNR := psnrCml / (Encoder.FTileMapSize * Length(Encoder.FFrames));
       WriteLn('All:', Length(Encoder.FFrames):8, ' PSNR-HVS: ', Encoder.FReconstructPSNR:12:6, ' (by tile)');
     end;
   end;
@@ -2061,11 +2061,11 @@ procedure TFrame.PredictedBlit(AMTPool: TMTPool; AFrameBuffer: TFrameBuffer);
   procedure DoBlit(AIndex: PtrInt; AData: Pointer);
   var
     sy, sx, dx, dy, ty: Integer;
-    errCml: UInt64;
+    psnrCml: Double;
     TMI: PTileMapItem;
     FrontBuf, BackBuf: TByteDynArray2;
   begin
-    errCml := 0;
+    psnrCml := 0;
 
     sy := AIndex;
     dy := sy shl cTileWidthBits;
@@ -2097,11 +2097,11 @@ procedure TFrame.PredictedBlit(AMTPool: TMTPool; AFrameBuffer: TFrameBuffer);
         Encoder.FTiles[TMI^.TileIdx]^.BlitPalPixels(FrontBuf, TMI^.VMirror, False, dy, dx);
       end;
 
-      errCml += TMI^.Error;
+      psnrCml += EuclideanToPSNR(TMI^.Error);
     end;
 
     SpinEnter(@PKeyFrame.ReconstructLock);
-    PKeyFrame.ReconstructErrCml += errCml;
+    PKeyFrame.ReconstructPSNRCml += psnrCml;
     SpinLeave(@PKeyFrame.ReconstructLock);
   end;
 
@@ -5039,7 +5039,7 @@ var
   end;
 
 var
-  kfIdx, dsIdx: Integer;
+  dsIdx: Integer;
   pDS: PDCTScalar;
 begin
   // Compute psycho visual model for all tiles in their inital palettes
@@ -5062,7 +5062,7 @@ begin
 
   // Build KNN
 
-  DS^.ANN := ann_kdtree_short_create(@DS^.DatasetPtrs[0], DS^.KNNSize, cTileDCTSize, 32, ANN_KD_STD);
+  DS^.ANN := ann_kdtree_short_create(@DS^.DatasetPtrs[0], DS^.KNNSize, cTileDCTSize, 1, ANN_KD_SUGGEST);
 
   // Dataset is ready
 
@@ -5070,11 +5070,8 @@ begin
 
   // init for LogPSNR
 
-  for kfIdx := 0 to High(FKeyFrames) do
-  begin
-    FKeyFrames[kfIdx].ReconstructErrCml := 0;
-    FKeyFrames[kfIdx].ReconstructFramesLeft := FKeyFrames[kfIdx].FrameCount;
-  end;
+  FKeyFrames[AKFIdx].ReconstructPSNRCml := 0;
+  FKeyFrames[AKFIdx].ReconstructFramesLeft := FKeyFrames[AKFIdx].FrameCount;
 end;
 
 procedure TTilingEncoder.FinishReconstruct;
