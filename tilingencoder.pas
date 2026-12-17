@@ -11,16 +11,16 @@ interface
 uses
   windows, Classes, SysUtils, strutils, types, Math, FileUtil, typinfo, zstream, IniFiles, Graphics,
   IntfGraphics, FPimage, FPCanvas, FPWritePNG, GraphType, fgl, bufstream,
-  tbbmalloc, extern, utils, powell, mtpool;
+  tbbmalloc, extern, utils, powell, mtpool, kmodes;
 type
-  TEncoderStep = (esAll = -1, esLoad = 0, esPredict, esReduce, esPreparePalettes, esDither, esReindex1, esReconstruct, esReindex2, esSave);
+  TEncoderStep = (esAll = -1, esLoad = 0, esPreparePalettes, esDither, esReduce, esReconstruct, esReindex, esSave);
   TKeyFrameReason = (kfrNone, kfrManual, kfrLength, kfrDecorrelation, kfrEuclidean);
   TRenderPage = (rpNone, rpInput, rpOutput, rpTiles);
   TPsyVisMode = (pvsDCT, pvsWeightedDCT, pvsWavelets_Legacy, pvsSpeDCT, pvsWeightedSpeDCT, pvsPSNRHVS);
   TCroppingMode = (cmZoom, cmLetterbox, cmPanAndScan);
 
 const
-  cEncoderStepLen: array[TEncoderStep] of Integer = ({esAll} -1, {esLoad} 5, {esPredict} 1, {esReduce} 3, {esPreparePalettes} 4, {esDither} 2, {esReindex1} 3, {esReconstruct} 2, {esReindex2} 3, {esSave} 1);
+  cEncoderStepLen: array[TEncoderStep] of Integer = ({esAll} -1, {esLoad} 5, {esPreparePalettes} 4, {esDither} 2, {esReduce} 2, {esReconstruct} 2, {esReindex} 3, {esSave} 1);
 
 type
   // GliGli's TileMotion header structs and commands
@@ -555,10 +555,9 @@ type
     // processes
 
     procedure Load;
-    procedure PredictMotion;
-    procedure Reduce;
     procedure PreparePalettes;
     procedure Dither;
+    procedure Reduce;
     procedure Reconstruct;
     procedure Reindex(AStep: TEncoderStep);
     procedure Save;
@@ -1104,30 +1103,37 @@ end;
 { TKeyFrame }
 
 procedure TKeyFrame.DoPalettization;
+const
+  cFeatureCount = 2 * sqr(cTileWidth);
 var
   YakmoDSIdx: Integer;
   YakmoDataset: TDoubleDynArray2;
 
   procedure DoDCT(ATile: PTile);
   var
-    dsIdx: Integer;
+    iDCT, dsIdx: Integer;
     CpnPixels: TCpnPixels;
+    DCT: array[0 .. cTileDCTSize - 1] of Double;
   begin
     Assert(ATile^.Active);
 
     dsIdx := InterLockedIncrement(YakmoDSIdx);
 
     Encoder.ConvertToCpnPixels(ATile^, False, True, False, False, nil, CpnPixels);
-    Encoder.ComputeCpnPixelsPsyVisFeaturesDouble(CpnPixels, Encoder.DitheringMode, cColorCpns, @YakmoDataset[dsIdx, 0]);
+    Encoder.ComputeCpnPixelsPsyVisFeaturesDouble(CpnPixels, Encoder.DitheringMode, cColorCpns, @DCT[0]);
+
+    for iDCT := 0 to sqr(cTileWidth) - 1 do
+    begin
+      YakmoDataset[dsIdx, iDCT * 2 + 0] := DCT[iDCT * cColorCpns + 1];
+      YakmoDataset[dsIdx, iDCT * 2 + 1] := DCT[iDCT * cColorCpns + 2];
+    end;
   end;
 
 var
   DSLen, di, palIdx, iFrm, iFT, sy, sx: Integer;
   Frame: TFrame;
   TMI: PTileMapItem;
-
   Yakmo: PYakmo;
-
   YakmoClusters: TIntegerDynArray;
   PalIdxLUT: TIntegerDynArray;
 begin
@@ -1139,10 +1145,9 @@ begin
 
   if DSLen > Encoder.PaletteCountSetting then
   begin
-    SetLength(YakmoDataset, DSLen, cTileDCTSize);
+    SetLength(YakmoDataset, DSLen, cFeatureCount);
 
     YakmoDSIdx := -1;
-
     for iFrm := StartFrame to EndFrame do
     begin
       Frame := Encoder.FFrames[iFrm];
@@ -1159,7 +1164,7 @@ begin
 
     Yakmo := yakmo_create(Encoder.PaletteCountSetting, 1, cYakmoMaxIterations, 1, 0, 0, 1);
     try
-      yakmo_load_train_data(Yakmo, DSLen, cTileDCTSize, PPDouble(@YakmoDataset[0]));
+      yakmo_load_train_data(Yakmo, DSLen, cFeatureCount, PPDouble(@YakmoDataset[0]));
       yakmo_train_on_data(Yakmo, @YakmoClusters[0]);
     finally
       yakmo_destroy(Yakmo);
@@ -1202,9 +1207,6 @@ begin
         TMI := @Frame.TileMap[sy, sx];
 
         TMI^.PalIdx := PalIdxLUT[YakmoClusters[YakmoDSIdx]];
-
-        if TMI^.TileIdx >= 0 then
-          Encoder.FTiles[TMI^.TileIdx]^.PalIdx := TMI^.PalIdx;
       end;
   end;
   Assert(YakmoDSIdx = DSLen - 1);
@@ -1235,7 +1237,7 @@ begin
         begin
           TMI := @Frame.TileMap[sy, sx];
 
-          if (TMI^.TileIdx >= 0) and (TMI^.PalIdx = APalIdx) then
+          if TMI^.PalIdx = APalIdx then
           begin
             Tile := Frame.FrameTiles[sy * Encoder.FTileMapWidth + sx];
 
@@ -2532,92 +2534,31 @@ begin
 
   ProgressRedraw(3, 'OptimizePalettes');
 
-  for iKF := 0 to High(FKeyFrames) do
-    FKeyFrames[iKF].MakeShadowPalettes;
-
-  ProgressRedraw(4, 'MakeShadowPalettes');
+  //for iKF := 0 to High(FKeyFrames) do
+  //  FKeyFrames[iKF].MakeShadowPalettes;
+  //
+  //ProgressRedraw(4, 'MakeShadowPalettes');
 end;
 
 procedure TTilingEncoder.Dither;
 
-  procedure DoDither(AIndex: PtrInt; AData: Pointer);
-  var
-    iPal, bestPal: Integer;
-    v, best: Cardinal;
-    HMirror, VMirror: Boolean;
-    KF: TKeyFrame;
-    Tile: PTile;
-    PlainDCT, DCT: TDCT;
-  begin
-    Tile := FTiles[AIndex];
-
-    if not Tile^.Active then
-      Exit;
-
-    KF := FKeyFrames[Tile^.KFIndex];
-
-    ComputeTilePsyVisFeatures(Tile^, pvsPSNRHVS, False, False, False, False, cColorCpns, nil, @PlainDCT[0]);
-
-    bestPal := -1;
-    best := High(Cardinal);
-    for iPal := 0 to High(KF.Palettes) do
-    begin
-      DitherTile(Tile^, KF.Palettes[iPal].MixingPlan);
-      ComputeTilePsyVisFeatures(Tile^, pvsPSNRHVS, True, False, False, False, cColorCpns, KF.Palettes[iPal].PaletteRGB, @DCT[0]);
-
-      v := CompareEuclideanDCTPtr_asm(@PlainDCT[0], @DCT[0]);
-
-      if v < best then
-      begin
-        best := v;
-        bestPal := iPal;
-      end;
-    end;
-
-    DitherTile(Tile^, KF.Palettes[bestPal].MixingPlan);
-    Tile^.PalIdx := bestPal;
-
-    GetTileHVMirrorHeuristics(Tile^, True, HMirror, VMirror);
-
-    Tile^.VMirror_Initial := Tile^.VMirror_Initial xor VMirror;
-
-    if VMirror then VMirrorTile(Tile^);
-  end;
-
   procedure DoDitherFT(AIndex: PtrInt; AData: Pointer);
   var
     Frame: TFrame absolute AData;
-    iPal, bestPal: Integer;
-    v, best: Cardinal;
+    sy, sx: Integer;
     HMirror, VMirror: Boolean;
     KF: TKeyFrame;
+    TMI: PTileMapItem;
     Tile: PTile;
-    PlainDCT, DCT: TDCT;
   begin
     Tile := Frame.FrameTiles[AIndex];
 
     KF := Frame.PKeyFrame;
+    DivMod(AIndex, FTileMapWidth, sy, sx);
+    TMI := @Frame.TileMap[sy, sx];
 
-    ComputeTilePsyVisFeatures(Tile^, pvsPSNRHVS, False, False, False, False, cColorCpns, nil, @PlainDCT[0]);
-
-    bestPal := -1;
-    best := High(Cardinal);
-    for iPal := 0 to High(KF.Palettes) do
-    begin
-      DitherTile(Tile^, KF.Palettes[iPal].MixingPlan);
-      ComputeTilePsyVisFeatures(Tile^, pvsPSNRHVS, True, False, False, False, cColorCpns, KF.Palettes[iPal].PaletteRGB, @DCT[0]);
-
-      v := CompareEuclideanDCTPtr_asm(@PlainDCT[0], @DCT[0]);
-
-      if v < best then
-      begin
-        best := v;
-        bestPal := iPal;
-      end;
-    end;
-
-    DitherTile(Tile^, KF.Palettes[bestPal].MixingPlan);
-    Tile^.PalIdx := bestPal;
+    DitherTile(Tile^, KF.Palettes[TMI^.PalIdx].MixingPlan);
+    Tile^.PalIdx := TMI^.PalIdx;
 
     GetTileHVMirrorHeuristics(Tile^, True, HMirror, VMirror);
 
@@ -2643,10 +2584,6 @@ begin
 
   ProgressRedraw(1, 'BuildDitherers');
 
-  TMTPool.DoStandaloneLocalProc(@DoDither, 0, High(FTiles), MaxThreadCount);
-
-  ProgressRedraw(2, 'DitherTiles');
-
   MTPool := TMTPool.Create(MaxThreadCount);
   try
     for iFrm := 0 to High(FFrames) do
@@ -2667,151 +2604,75 @@ begin
     MTPool.Free;
   end;
 
-  ProgressRedraw(3, 'DitherFrames');
+  ProgressRedraw(2, 'Dither');
 end;
 
 procedure TTilingEncoder.Reduce;
 var
-  iKF, iCentroid, iFrm, iFT, iDCT, tIdx, dsIdx, clusIdx, sy, sx, startTile, tileCount: Integer;
-  acc, sumW: Double;
+  di, iFT, iFrm, iCentroid, iDupKFFF: Integer;
   Frame: TFrame;
-  Dataset: TDoubleDynArray2;
-  Centroids: TDoubleDynArray2;
-  Clusters: TIntegerDynArray;
-  Yakmo: PYakmo;
-  Weights: TCardinalDynArray;
-  DCT: array[0 .. cTileDCTSize - 1] of Double;
-  KF: TKeyFrame;
-  KFWeight: TDoubleDynArray;
-  T: PTile;
+  KModes: TKModes;
+  KMDataset: TByteDynArray2;
+  KMLabels: TIntegerDynArray;
+  KMCentroids: TByteDynArray2;
+  Tile: PTile;
+  bestDissim: UInt64;
 begin
-  if (Length(FFrames) = 0) or (FMotionPredictRadius <= 0) then
+  if Length(FFrames) = 0 then
     Exit;
 
   ProgressRedraw(0, '', esReduce);
 
-  // compute tile count weighting for keyframes
+  SetLength(KMDataset, (Length(FFrames) + Length(FKeyFrames)) * FTileMapSize, cKModesFeatureCount);
 
-  sumW := 0.0;
-  SetLength(KFWeight, Length(FKeyFrames));
-  for iKF := 0 to High(FKeyFrames) do
+  di := 0;
+  for iFrm := 0 to High(FFrames) do
   begin
-    KF := FKeyFrames[iKF];
+    Frame := FFrames[iFrm];
 
-    acc := 0.0;
-    for iFrm := KF.StartFrame + 1 to KF.EndFrame do
-    begin
-      Frame := FFrames[iFrm];
-
-      acc += Frame.InterframeMSE;
-    end;
-
-    acc := EqualQualityTileCount(FTileMapSize * KF.FrameCount * Sqrt(DivDef(acc, KF.FrameCount - 1, 1.0)));
-
-    KFWeight[iKF] := acc;
-
-    sumW += acc;
-  end;
-
-  sumW := DivDef(1.0, sumW, 1.0);
-  for iKF := 0 to High(FKeyFrames) do
-    KFWeight[iKF] *= sumW;
-
-  ProgressRedraw(1, 'TileCountWeighting');
-
-  TTile.Array1DDispose(FTiles);
-  FTiles := TTile.Array1DNew(FGlobalTilingTileCount, True, True);
-  startTile := 0;
-
-  for iKF := 0 to High(FKeyFrames) do
-  begin
-    KF := FKeyFrames[iKF];
-
-    tileCount := Max(1, Floor(FGlobalTilingTileCount * KFWeight[iKF]));
-    WriteLn('KF: ', KF.StartFrame:8, ' FrameCount: ', KF.FrameCount:4, ' TileCount: ', tileCount:8);
-
-    SetLength(Dataset, KF.FrameCount * FTileMapSize, cTileDCTSize);
-    SetLength(Clusters, Length(Dataset));
-    SetLength(Weights, Length(Dataset));
-    SetLength(Centroids, tileCount, cTileDCTSize);
-
-    dsIdx := 0;
-    for iFrm := KF.StartFrame to KF.EndFrame do
-    begin
-      Frame := FFrames[iFrm];
-
-      Frame.AcquireFrameTiles;
-      try
+    Frame.AcquireFrameTiles;
+    try
+      for iDupKFFF := 0 to Ord(Frame.Index = Frame.PKeyFrame.StartFrame) do
         for iFT := 0 to FTileMapSize - 1 do
         begin
-          ComputeTilePsyVisFeaturesDouble(Frame.FrameTiles[iFT]^, pvsPSNRHVS, False, False, False, False, cColorCpns, nil, @Dataset[dsIdx, 0]);
-          Weights[dsIdx] := IfThen(Frame.PKeyFrame.StartFrame = iFrm, 2, 1);
-          Inc(dsIdx);
+          Move(Frame.FrameTiles[iFT]^.GetPalPixelsPtr^[0, 0], KMDataset[di, 0], SizeOf(TPalPixels));
+          Inc(di);
         end;
-      finally
-        Frame.ReleaseFrameTiles;
-      end;
-
-      Write(iFrm - KF.StartFrame + 1:8, ' / ', KF.FrameCount:8, #13);
-    end;
-    Assert(dsIdx = Length(Dataset));
-
-    Write('':40, #13);
-
-    Yakmo := yakmo_create(tileCount, 1, cYakmoMaxIterations, 1, 0, 0, 1);
-    try
-      yakmo_set_num_threads(MaxThreadCount);
-
-      yakmo_load_train_data_weighted(Yakmo, Length(Dataset), cTileDCTSize, PPDouble(@Dataset[0]), @Weights[0]);
-      yakmo_train_on_data(Yakmo, @Clusters[0]);
-      yakmo_get_centroids(Yakmo, PPDouble(@Centroids[0]));
-
-      for iCentroid := 0 to High(Centroids) do
-      begin
-        T := FTiles[startTile + iCentroid];
-        T^.Active := True;
-        T^.UseCount := 0;
-        T^.KFIndex := iKF;
-
-        for iDCT := 0 to cTileDCTSize - 1 do
-          if IsInfinite(Centroids[iCentroid, iDCT]) or IsNan(Centroids[iCentroid, iDCT]) then
-            DCT[iDCT] := 0.0
-          else
-            DCT[iDCT] := Centroids[iCentroid, iDCT];
-
-        ComputeInvTilePsyVisFeatures(@DCT[0], pvsPSNRHVS, False, cColorCpns, T^);
-      end;
-
-      clusIdx := 0;
-      for iFrm := KF.StartFrame to KF.EndFrame do
-        for sy := 0 to FTileMapHeight - 1 do
-          for sx := 0 to FTileMapWidth - 1 do
-          begin
-            tIdx := startTile + Clusters[clusIdx];
-            FFrames[iFrm].TileMap[sy, sx].TileIdx := tIdx;
-            Inc(FTiles[tIdx]^.UseCount);
-            Inc(clusIdx);
-          end;
-      Assert(dsIdx = Length(Dataset));
-
-      startTile += Length(Centroids);
     finally
-      yakmo_destroy(Yakmo);
+      Frame.CompressFrameTiles;
+      Frame.ReleaseFrameTiles;
     end;
+
+    Write(iFrm:8, ' / ', Length(FFrames):8, #13);
   end;
-  Assert(startTile <= Length(FTiles));
+  Assert(di = Length(KMDataset));
+  WriteLn;
+
+  ProgressRedraw(1, 'BuildDataset');
+
+  KModes := TKModes.Create(MaxThreadCount, -1, 2);
+  try
+    KModes.ComputeKModes(KMDataset, FGlobalTilingTileCount, 1, FPaletteSize, KMLabels, KMCentroids);
+
+    TTile.Array1DDispose(FTiles);
+    FTiles := TTile.Array1DNew(Length(KMCentroids), True, True);
+
+    for iCentroid := 0 to High(KMCentroids) do
+    begin
+      Tile := FTiles[iCentroid];
+
+      Tile^.Active := True;
+      Tile^.UseCount := 1;
+
+      di := GetMinMatchingDissim(KMDataset, KMCentroids[iCentroid], bestDissim);
+
+      Move(KMDataset[di, 0], Tile^.GetPalPixelsPtr^[0, 0], SizeOf(TPalPixels));
+    end;
+  finally
+    KModes.Free;
+  end;
 
   ProgressRedraw(2, 'Reduce');
-
-  MakeTilesUnique(True);
-  ReindexTiles(True);
-
-  ProgressRedraw(3, 'Reindex');
-end;
-
-procedure TTilingEncoder.PredictMotion;
-begin
-
 end;
 
 procedure TTilingEncoder.Reconstruct;
@@ -4504,9 +4365,9 @@ const
 
 var
   sx, sy, globalTileCount, col, off, siz: Integer;
-  vmir: Boolean;
+  vmir, doRender: Boolean;
   tidx: Int64;
-  errCml: UInt64;
+  psnrCml: Double;
   pFB: PInteger;
   TempTile, tilePtr: PTile;
   TempBuf: TIntegerDynArray2;
@@ -4579,6 +4440,7 @@ begin
               vmir := False;
             end;
 
+            doRender := True;
             pal := nil;
             if FRenderOutputDithered then
               if FRenderPaletteIndex < 0 then
@@ -4588,10 +4450,16 @@ begin
               end
               else
               begin
-                pal := Frame.PKeyFrame.Palettes[FRenderPaletteIndex].PaletteRGB;
+                if tilePtr^.PalIdx = FRenderPaletteIndex then
+                  pal := Frame.PKeyFrame.Palettes[FRenderPaletteIndex].PaletteRGB
+                else
+                  doRender := False;
               end;
 
-            DrawRGBTile(TempBuf, pal, tilePtr, 0, 0, False, vmir, True);
+            if doRender then
+              DrawRGBTile(TempBuf, pal, tilePtr, 0, 0, False, vmir, True)
+            else
+              DrawDummyRGBTile(TempBuf, 0, 0);
 
             BlitBuffer(TempBuf, pFB, sy, sx, FInputBitmap.Width);
           end;
@@ -4771,16 +4639,14 @@ begin
 
     // PSNR indicator
 
-    errCml := 0;
+    psnrCml := 0;
     for sy := 0 to FTileMapHeight - 1 do
       for sx := 0 to FTileMapWidth - 1 do
       begin
         TMI := @Frame.TileMap[sy, sx];
-        errCml += TMI^.Error;
+        psnrCml += EuclideanToPSNR(TMI^.Error);
       end;
-    errCml := errCml div FTileMapSize;
-
-    FRenderPsychoVisualQuality := EuclideanToPSNR(errCml);
+    FRenderPsychoVisualQuality := psnrCml / FTileMapSize;
 
   finally
     TTile.Dispose(TempTile);
@@ -5537,7 +5403,7 @@ var
       end;
 
       isTile32 := finalTileIdx > High(Word);
-      isPalTile := TMI.PalIdx <> FTiles[TMI.TileIdx]^.PalIdx;
+      isPalTile := True;
 
       if isPalTile then
       begin
@@ -5597,8 +5463,8 @@ var
       DoDWord(AStart); // start tile
       DoDWord(AStart + High(AList)); // end tile
 
-      for tlIdx := 0 to High(AList) do
-        DoWord(Tiles[AList[tlIdx]]^.PalIdx);
+      //for tlIdx := 0 to High(AList) do
+      //  DoWord(Tiles[AList[tlIdx]]^.PalIdx);
 
       if isNibbleCoded then
       begin
@@ -5950,18 +5816,15 @@ begin
       RunRange(esLoad, esSave);
     esLoad:
       Load;
-    esReduce:
-      Reduce;
     esPreparePalettes:
       PreparePalettes;
     esDither:
       Dither;
+    esReduce:
+      Reduce;
     esReconstruct:
       Reconstruct;
-    esPredict:
-      PredictMotion;
-    esReindex1,
-    esReindex2:
+    esReindex:
       Reindex(AStep);
     esSave:
       Save;

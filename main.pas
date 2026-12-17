@@ -61,7 +61,6 @@ type
     miGeneratePNGsOutput: TMenuItem;
     miGeneratePNGsInput: TMenuItem;
     miGenerateY4MOutput: TMenuItem;
-    MenuItem7: TMenuItem;
     MenuItem8: TMenuItem;
     miGenerateY4MInput: TMenuItem;
     miGenerateY4M: TMenuItem;
@@ -112,7 +111,6 @@ type
     tbFrame: TTrackBar;
 
     // processes
-    procedure btnPredictMotionClick(Sender: TObject);
     procedure btnDitherClick(Sender: TObject);
     procedure btnGlobalLoadClick(Sender: TObject);
     procedure btnPreparePalettesClick(Sender: TObject);
@@ -229,12 +227,6 @@ begin
   UpdateVideo(nil);
 end;
 
-procedure TMainForm.btnPredictMotionClick(Sender: TObject);
-begin
-  FTilingEncoder.Run(esPredict);
-  UpdateVideo(nil);
-end;
-
 procedure TMainForm.btnDitherClick(Sender: TObject);
 begin
   FTilingEncoder.Run(esDither);
@@ -243,7 +235,7 @@ end;
 
 procedure TMainForm.btnReindexClick(Sender: TObject);
 begin
-  FTilingEncoder.Run(esReindex2);
+  FTilingEncoder.Run(esReindex);
   UpdateVideo(nil);
 end;
 
@@ -491,7 +483,7 @@ begin
   if odGTM.Execute then
   begin
     FTilingEncoder.ReloadGTM(odGTM.FileName, False);
-    FTilingEncoder.Run(esReindex2);
+    FTilingEncoder.Run(esReindex);
     LoadGUISettings;
     edOutput.Text := ChangeFileExt(odGTM.FileName, '.reloaded.gtm');
     UpdateVideo(nil);

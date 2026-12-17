@@ -765,14 +765,6 @@ object MainForm: TMainForm
       Caption = 'Load'
       OnClick = btnGlobalLoadClick
     end
-    object MenuItem7: TMenuItem
-      Caption = 'Predict motion'
-      OnClick = btnPredictMotionClick
-    end
-    object MenuItem2: TMenuItem
-      Caption = 'Reduce'
-      OnClick = btnClusterClick
-    end
     object MenuItem1: TMenuItem
       Caption = 'Prepare palettes'
       OnClick = btnPreparePalettesClick
@@ -780,6 +772,10 @@ object MainForm: TMainForm
     object MenuItem8: TMenuItem
       Caption = 'Dither'
       OnClick = btnDitherClick
+    end
+    object MenuItem2: TMenuItem
+      Caption = 'Reduce'
+      OnClick = btnClusterClick
     end
     object MenuItem3: TMenuItem
       Caption = 'Reconstruct'

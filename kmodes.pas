@@ -9,10 +9,10 @@ unit kmodes;
 interface
 
 uses
-  Classes, SysUtils, Types, Math, LazLogger, MTProcs, windows, extern, utils;
+  Classes, SysUtils, Types, Math, LazLogger, mtpool, windows, extern;
 
 const
-  cKModesFeatureCount = 80;
+  cKModesFeatureCount = 64;
   cDissimSubMatchingSize = 11;
   cPhi = (1 + sqrt(5)) / 2;
   cInvPhi = 1 / cPhi;
@@ -55,11 +55,9 @@ type
     LogLabel: String;
     Concurrency: PInteger;
     FGMMD: TGMMD;
-    FPTP: TProcThreadPool;
+    FMTPool: TMTPool;
 
-    procedure DoGMMD(AIndex: PtrInt; AData: Pointer; AItem: TMultiThreadProcItem);
     procedure FinishGMMD;
-    function GetConcurrentNumThreads: Integer;
 
     function CountClusterMembers(cluster: Integer): Integer;
     function GetMaxClusterMembers(out member_count: Integer): Integer;
@@ -75,11 +73,72 @@ type
   end;
 
 
+function RandInt(Range: Cardinal; var Seed: Cardinal): Cardinal;
+procedure QuickSort(var AData;AFirstItem,ALastItem,AItemSize:Integer;ACompareFunction:TCompareFunction;AUserParameter:Pointer=nil);
 function MatchingDissim(const a: TByteDynArray; const b: TByteDynArray): UInt64; inline; overload;
 function MatchingDissim(a: PBYTE; b: PByte; count: Integer): UInt64; inline; overload;
-function GetMinMatchingDissim(const a: TByteDynArray2; const b: TByteDynArray; count: Integer; out bestDissim: UInt64): Integer; overload;
+function GetMinMatchingDissim(const a: TByteDynArray2; const b: TByteDynArray; out bestDissim: UInt64): Integer; overload;
 
 implementation
+
+{$PUSH}
+{$RANGECHECKS OFF}
+function RandInt(Range: Cardinal; var Seed: Cardinal): Cardinal;
+begin
+  Seed := Integer(Seed * $08088405) + 1;
+  Result := (Seed * Range) shr 32;
+end;
+{$POP}
+
+procedure QuickSort(var AData;AFirstItem,ALastItem,AItemSize:Integer;ACompareFunction:TCompareFunction;AUserParameter:Pointer=nil);
+var I, J, P: Integer;
+    PData,P1,P2: PByte;
+    Tmp: array[0..255] of Byte;
+begin
+  if ALastItem <= AFirstItem then
+    Exit;
+
+  Assert(AItemSize < SizeOf(Tmp),'AItemSize too big!');
+  PData:=PByte(@AData);
+  repeat
+    I := AFirstItem;
+    J := ALastItem;
+    P := (AFirstItem + ALastItem) shr 1;
+    repeat
+      P1:=PData;Inc(P1,I*AItemSize);
+      P2:=PData;Inc(P2,P*AItemSize);
+      while ACompareFunction(P1, P2, AUserParameter) < 0 do
+      begin
+        Inc(I);
+        Inc(P1,AItemSize);
+      end;
+      P1:=PData;Inc(P1,J*AItemSize);
+      //P2:=PData;Inc(P2,P*AItemSize); already done
+      while ACompareFunction(P1, P2, AUserParameter) > 0 do
+      begin
+        Dec(J);
+        Dec(P1,AItemSize);
+      end;
+      if I <= J then
+      begin
+        P1:=PData;Inc(P1,I*AItemSize);
+        P2:=PData;Inc(P2,J*AItemSize);
+        Move(P2^, Tmp[0], AItemSize);
+        Move(P1^, P2^, AItemSize);
+        Move(Tmp[0], P1^, AItemSize);
+
+        if P = I then
+          P := J
+        else if P = J then
+          P := I;
+        Inc(I);
+        Dec(J);
+      end;
+    until I > J;
+    if AFirstItem < J then QuickSort(AData,AFirstItem,J,AItemSize,ACompareFunction,AUserParameter);
+    AFirstItem := I;
+  until I >= ALastItem;
+end;
 
 function CompareLines(Item1,Item2,UserParameter:Pointer): Integer;
 begin
@@ -261,25 +320,22 @@ asm
   push r10
   push rdx
 
-  sub rsp, 16 * 12
+  sub rsp, 16 * 10
   movdqu oword ptr [rsp],       xmm0
   movdqu oword ptr [rsp + $10], xmm1
   movdqu oword ptr [rsp + $20], xmm2
   movdqu oword ptr [rsp + $30], xmm3
-  movdqu oword ptr [rsp + $40], xmm4
-  movdqu oword ptr [rsp + $50], xmm5
-  movdqu oword ptr [rsp + $60], xmm6
-  movdqu oword ptr [rsp + $70], xmm7
-  movdqu oword ptr [rsp + $80], xmm8
-  movdqu oword ptr [rsp + $90], xmm9
-  movdqu oword ptr [rsp + $a0], xmm10
-  movdqu oword ptr [rsp + $b0], xmm11
+  movdqu oword ptr [rsp + $40], xmm5
+  movdqu oword ptr [rsp + $50], xmm6
+  movdqu oword ptr [rsp + $60], xmm7
+  movdqu oword ptr [rsp + $70], xmm8
+  movdqu oword ptr [rsp + $80], xmm9
+  movdqu oword ptr [rsp + $90], xmm11
 
   movdqu xmm6, oword ptr [item_rcx]
   movdqu xmm7, oword ptr [item_rcx + $10]
   movdqu xmm8, oword ptr [item_rcx + $20]
   movdqu xmm9, oword ptr [item_rcx + $30]
-  movdqu xmm10, oword ptr [item_rcx + $40]
 
   lea rbx, [list_rdx + 8 * r8]
 
@@ -295,7 +351,6 @@ asm
     movdqu xmm1, oword ptr [rcx + $10]
     movdqu xmm2, oword ptr [rcx + $20]
     movdqu xmm3, oword ptr [rcx + $30]
-    movdqu xmm4, oword ptr [rcx + $40]
 
     movdqa xmm11, xmm0
     psadbw xmm11, xmm6
@@ -312,15 +367,10 @@ asm
     psadbw xmm5, xmm9
     paddw xmm11, xmm5
 
-    movdqa xmm5, xmm4
-    psadbw xmm5, xmm10
-    paddw xmm11, xmm5
-
     pcmpeqb xmm0, xmm6
     pcmpeqb xmm1, xmm7
     pcmpeqb xmm2, xmm8
     pcmpeqb xmm3, xmm9
-    pcmpeqb xmm4, xmm10
 
     pmovmskb edi, xmm0
     mov rsi, rdi
@@ -333,19 +383,9 @@ asm
     pmovmskb edi, xmm3
     rol rsi, 16
     or rsi, rdi
+
     not rsi
     popcnt rsi, rsi
-
-    pmovmskb edi, xmm4
-    not di
-    popcnt di, di
-    add rsi, rdi
-
-    shl rsi, cDissimSubMatchingSize
-    pextrw r10d, xmm11, 0
-    add rsi, r10
-    pextrw r10d, xmm11, 4
-    add rsi, r10
 
     cmp rsi, r8
     ja worst
@@ -363,15 +403,13 @@ asm
   movdqu xmm1, oword ptr [rsp + $10]
   movdqu xmm2, oword ptr [rsp + $20]
   movdqu xmm3, oword ptr [rsp + $30]
-  movdqu xmm4, oword ptr [rsp + $40]
-  movdqu xmm5, oword ptr [rsp + $50]
-  movdqu xmm6, oword ptr [rsp + $60]
-  movdqu xmm7, oword ptr [rsp + $70]
-  movdqu xmm8, oword ptr [rsp + $80]
-  movdqu xmm9, oword ptr [rsp + $90]
-  movdqu xmm10, oword ptr [rsp + $a0]
-  movdqu xmm11, oword ptr [rsp + $b0]
-  add rsp, 16 * 12
+  movdqu xmm5, oword ptr [rsp + $40]
+  movdqu xmm6, oword ptr [rsp + $50]
+  movdqu xmm7, oword ptr [rsp + $60]
+  movdqu xmm8, oword ptr [rsp + $70]
+  movdqu xmm9, oword ptr [rsp + $80]
+  movdqu xmm11, oword ptr [rsp + $90]
+  add rsp, 16 * 10
 
   mov qword ptr [pbest_r9], r8
 
@@ -400,25 +438,22 @@ asm
   push r9
   push r10
 
-  sub rsp, 16 * 12
+  sub rsp, 16 * 10
   movdqu oword ptr [rsp],       xmm0
   movdqu oword ptr [rsp + $10], xmm1
   movdqu oword ptr [rsp + $20], xmm2
   movdqu oword ptr [rsp + $30], xmm3
-  movdqu oword ptr [rsp + $40], xmm4
-  movdqu oword ptr [rsp + $50], xmm5
-  movdqu oword ptr [rsp + $60], xmm6
-  movdqu oword ptr [rsp + $70], xmm7
-  movdqu oword ptr [rsp + $80], xmm8
-  movdqu oword ptr [rsp + $90], xmm9
-  movdqu oword ptr [rsp + $a0], xmm10
-  movdqu oword ptr [rsp + $b0], xmm11
+  movdqu oword ptr [rsp + $40], xmm5
+  movdqu oword ptr [rsp + $50], xmm6
+  movdqu oword ptr [rsp + $60], xmm7
+  movdqu oword ptr [rsp + $70], xmm8
+  movdqu oword ptr [rsp + $80], xmm9
+  movdqu oword ptr [rsp + $90], xmm11
 
   movdqu xmm6, oword ptr [item_rcx]
   movdqu xmm7, oword ptr [item_rcx + $10]
   movdqu xmm8, oword ptr [item_rcx + $20]
   movdqu xmm9, oword ptr [item_rcx + $30]
-  movdqu xmm10, oword ptr [item_rcx + $40]
 
   mov eax, count
   lea rbx, [list_rdx + 8 * rax]
@@ -435,7 +470,6 @@ asm
     movdqu xmm1, oword ptr [rcx + $10]
     movdqu xmm2, oword ptr [rcx + $20]
     movdqu xmm3, oword ptr [rcx + $30]
-    movdqu xmm4, oword ptr [rcx + $40]
 
     movdqa xmm11, xmm0
     psadbw xmm11, xmm6
@@ -452,15 +486,10 @@ asm
     psadbw xmm5, xmm9
     paddw xmm11, xmm5
 
-    movdqa xmm5, xmm4
-    psadbw xmm5, xmm10
-    paddw xmm11, xmm5
-
     pcmpeqb xmm0, xmm6
     pcmpeqb xmm1, xmm7
     pcmpeqb xmm2, xmm8
     pcmpeqb xmm3, xmm9
-    pcmpeqb xmm4, xmm10
 
     pmovmskb edi, xmm0
     mov rsi, rdi
@@ -473,19 +502,9 @@ asm
     pmovmskb edi, xmm3
     rol rsi, 16
     or rsi, rdi
+
     not rsi
     popcnt rsi, rsi
-
-    pmovmskb edi, xmm4
-    not di
-    popcnt di, di
-    add rsi, rdi
-
-    shl rsi, cDissimSubMatchingSize
-    pextrw r10d, xmm11, 0
-    add rsi, r10
-    pextrw r10d, xmm11, 4
-    add rsi, r10
 
     mov rax, qword ptr [mindist_r9]
     cmp rsi, rax
@@ -509,15 +528,13 @@ asm
   movdqu xmm1, oword ptr [rsp + $10]
   movdqu xmm2, oword ptr [rsp + $20]
   movdqu xmm3, oword ptr [rsp + $30]
-  movdqu xmm4, oword ptr [rsp + $40]
-  movdqu xmm5, oword ptr [rsp + $50]
-  movdqu xmm6, oword ptr [rsp + $60]
-  movdqu xmm7, oword ptr [rsp + $70]
-  movdqu xmm8, oword ptr [rsp + $80]
-  movdqu xmm9, oword ptr [rsp + $90]
-  movdqu xmm10, oword ptr [rsp + $a0]
-  movdqu xmm11, oword ptr [rsp + $b0]
-  add rsp, 16 * 12
+  movdqu xmm5, oword ptr [rsp + $40]
+  movdqu xmm6, oword ptr [rsp + $50]
+  movdqu xmm7, oword ptr [rsp + $60]
+  movdqu xmm8, oword ptr [rsp + $70]
+  movdqu xmm9, oword ptr [rsp + $80]
+  movdqu xmm11, oword ptr [rsp + $90]
+  add rsp, 16 * 10
 
   pop r10
   pop r9
@@ -530,11 +547,11 @@ asm
 
 end;
 
-function GetMinMatchingDissim(const a: TByteDynArray2; const b: TByteDynArray; count: Integer; out bestDissim: UInt64): Integer; overload;
+function GetMinMatchingDissim(const a: TByteDynArray2; const b: TByteDynArray; out bestDissim: UInt64): Integer; overload;
 var
   bd: UInt64;
 begin
-  Result := GetMinMatchingDissim_Asm(@b[0], PPByte(@a[0]), count, @bd);
+  Result := GetMinMatchingDissim_Asm(@b[0], PPByte(@a[0]), Length(a), @bd);
   bestDissim := bd;
 end;
 
@@ -603,34 +620,33 @@ begin
   member_count := mc;
 end;
 
-
+function TKModes.InitFarthestFirst(InitPoint: Integer): TByteDynArray2;
 {$if not(defined(GENERIC_DISSIM) or not defined(CPUX86_64))}
-type
-  TUMD = record
-    NumBins, NumPoints, BinSize, icenter: Integer;
-    mindistance: TUInt64DynArray;
-    used: TBooleanDynArray;
-    X: TByteDynArray2;
+  type
+    TUMD = record
+      NumBins, NumPoints, BinSize, icenter: Integer;
+      mindistance: TUInt64DynArray;
+      used: TBooleanDynArray;
+      X: TByteDynArray2;
+    end;
+    PUMD = ^TUMD;
+
+  procedure DoUMD(AIndex: PtrInt; AData: Pointer);
+  var
+    UMD: PUMD;
+    idx, cnt: Integer;
+  begin
+    UMD := PUMD(AData);
+
+    cnt := UMD^.BinSize;
+    idx := AIndex * cnt;
+    if idx >= UMD^.NumBins - 1 then
+      cnt :=  UMD^.NumPoints - idx;
+
+    UpdateMinDistance_Asm(@UMD^.X[UMD^.icenter, 0], PPByte(@UMD^.X[idx]), @UMD^.used[idx], @UMD^.mindistance[idx], cnt);
   end;
-  PUMD = ^TUMD;
-
-procedure DoUMD(AIndex: PtrInt; AData: Pointer; AItem: TMultiThreadProcItem);
-var
-  UMD: PUMD;
-  idx, cnt: Integer;
-begin
-  UMD := PUMD(AData);
-
-  cnt := UMD^.BinSize;
-  idx := AIndex * cnt;
-  if idx >= UMD^.NumBins - 1 then
-    cnt :=  UMD^.NumPoints - idx;
-
-  UpdateMinDistance_Asm(@UMD^.X[UMD^.icenter, 0], PPByte(@UMD^.X[idx]), @UMD^.used[idx], @UMD^.mindistance[idx], cnt);
-end;
 {$endif}
 
-function TKModes.InitFarthestFirst(InitPoint: Integer): TByteDynArray2;
 var
   icentroid, ifarthest, i: Integer;
   max: UInt64;
@@ -654,7 +670,7 @@ var
 {$else}
 
   const
-    cBinSize = 524288;
+    cBinSize = 262144;
   var
     UMD: TUMD;
   begin
@@ -671,7 +687,7 @@ var
       UMD.mindistance := mindistance;
       UMD.used := used;
       UMD.X := X;
-      FPTP.DoParallel(@DoUMD, 0, UMD.NumBins - 1, @UMD, GetConcurrentNumThreads);
+      FMTPool.DoLocalProc(@DoUMD, 0, UMD.NumBins - 1, @UMD);
     end;
   end;
 
@@ -745,7 +761,7 @@ constructor TKModes.Create(aNumThreads: Integer; aMaxIter: Integer; aLog: Intege
 begin
   inherited Create;
 
-  FPTP := TProcThreadPool.Create;
+  FMTPool := TMTPool.Create(aNumThreads);
   Self.MaxIter := aMaxIter;
   Self.NumThreads := aNumThreads;
   Self.Log := aLog;
@@ -757,19 +773,7 @@ destructor TKModes.Destroy;
 begin
   inherited Destroy;
 
-  FPTP.Free;
-end;
-
-procedure TKModes.DoGMMD(AIndex: PtrInt; AData: Pointer; AItem: TMultiThreadProcItem);
-var
-  dis: UInt64;
-begin
-  if AIndex < NumPoints then
-  begin
-    FGMMD.clust[AIndex] := GetMinMatchingDissim(FGMMD.centroids, FGMMD.X[AIndex], NumClusters, NumAttrs, dis);
-    if Assigned(FGMMD.dis) then
-      FGMMD.dis[AIndex] := dis;
-  end;
+  FMTPool.Free;
 end;
 
 procedure TKModes.FinishGMMD;
@@ -780,14 +784,20 @@ begin
   FGMMD.centroids := nil;
 end;
 
-function TKModes.GetConcurrentNumThreads: Integer;
-begin
-  Result := NumThreads;
-  if Assigned(Concurrency) then
-    Result := max(Result, FPTP.MaxThreadCount - (Concurrency^ - 1) * NumThreads);
-end;
-
 function TKModes.KModesIter(var Seed: Cardinal; out Cost: UInt64): Integer;
+
+  procedure DoGMMD(AIndex: PtrInt; AData: Pointer);
+  var
+    dis: UInt64;
+  begin
+    if AIndex < NumPoints then
+    begin
+      FGMMD.clust[AIndex] := GetMinMatchingDissim(FGMMD.centroids, FGMMD.X[AIndex], NumClusters, NumAttrs, dis);
+      if Assigned(FGMMD.dis) then
+        FGMMD.dis[AIndex] := dis;
+    end;
+  end;
+
 const
   cBinSize = 960;
 var
@@ -815,11 +825,11 @@ begin
     if (NumThreads <= 1) and not Assigned(Concurrency) then
     begin
       for ipoint := bin * cBinSize to last do
-        clust[ipoint] := GetMinMatchingDissim(centroids, X[ipoint], Length(centroids), dis[ipoint]);
+        clust[ipoint] := GetMinMatchingDissim(centroids, X[ipoint], dis[ipoint]);
     end
     else
     begin
-      FPTP.DoParallel(@DoGMMD, bin * cBinSize, last, nil, GetConcurrentNumThreads);
+      FMTPool.DoLocalProc(@DoGMMD, bin * cBinSize, last, nil);
     end;
 
     for ipoint := bin * cBinSize to last do
@@ -861,6 +871,19 @@ end;
 
 function TKModes.ComputeKModes(const ADataset: TByteDynArray2; ANumClusters, ANumInit, ANumModalities: Integer;
   out FinalLabels: TIntegerDynArray; out FinalCentroids: TByteDynArray2): Integer;
+
+  procedure DoGMMD(AIndex: PtrInt; AData: Pointer);
+  var
+    dis: UInt64;
+  begin
+    if AIndex < NumPoints then
+    begin
+      FGMMD.clust[AIndex] := GetMinMatchingDissim(FGMMD.centroids, FGMMD.X[AIndex], NumClusters, NumAttrs, dis);
+      if Assigned(FGMMD.dis) then
+        FGMMD.dis[AIndex] := dis;
+    end;
+  end;
+
 const
   CMaxWorseGraces = 3;
 var
@@ -886,9 +909,6 @@ begin
   NumAttrs := 0;
   if NumPoints > 0 then
     NumAttrs := Length(X[0]);
-
-  if NumThreads <= 0 then
-    NumThreads := ProcThreadPool.MaxThreadCount;
 
   if MaxIter < 0 then
     MaxIter := MaxInt;
@@ -933,7 +953,7 @@ begin
     if (NumThreads <= 1) and not Assigned(Concurrency) then
     begin
       for ipoint := 0 to NumPoints - 1 do
-        membship[ipoint] := GetMinMatchingDissim(centroids, X[ipoint], Length(centroids), dis);
+        membship[ipoint] := GetMinMatchingDissim(centroids, X[ipoint], dis);
     end
     else
     begin
@@ -941,7 +961,7 @@ begin
       FGMMD.dis := nil;
       FGMMD.X := PPByte(@X[0]);
       FGMMD.centroids := PPByte(@centroids[0]);
-      FPTP.DoParallel(@DoGMMD, 0, NumPoints - 1, nil, GetConcurrentNumThreads);
+      FMTPool.DoLocalProc(@DoGMMD, 0, NumPoints - 1, nil);
       FinishGMMD;
     end;
 

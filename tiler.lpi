@@ -211,6 +211,9 @@
     </RunParams>
     <RequiredPackages>
       <Item>
+        <PackageName Value="MultiThreadProcsLaz"/>
+      </Item>
+      <Item>
         <PackageName Value="LCL"/>
       </Item>
     </RequiredPackages>
@@ -248,6 +251,10 @@
       </Unit>
       <Unit>
         <Filename Value="mywritejpeg.pas"/>
+        <IsPartOfProject Value="True"/>
+      </Unit>
+      <Unit>
+        <Filename Value="kmodes.pas"/>
         <IsPartOfProject Value="True"/>
       </Unit>
     </Units>
