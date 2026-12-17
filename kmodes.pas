@@ -13,7 +13,6 @@ uses
 
 const
   cKModesFeatureCount = 64;
-  cDissimSubMatchingSize = 11;
   cPhi = (1 + sqrt(5)) / 2;
   cInvPhi = 1 / cPhi;
 
@@ -251,21 +250,20 @@ begin
   for i := 0 to count - 1 do
   begin
     if a[i] <> b[i] then
-      Result += UInt64(1) shl cDissimSubMatchingSize;
-    Result += abs(Int64(a[i]) - Int64(b[i]));
+      Result += 1;
   end;
 end;
 
 {$if defined(GENERIC_DISSIM) or not defined(CPUX86_64)}
 
-function GetMinMatchingDissim(const a: TByteDynArray2; const b: TByteDynArray; count: Integer; out bestDissim: UInt64): Integer; overload;
+function GetMinMatchingDissim(const a: TByteDynArray2; const b: TByteDynArray; out bestDissim: UInt64): Integer; overload;
 var
   i: Integer;
   dis, best: UInt64;
 begin
   Result := -1;
   best := High(UInt64);
-  for i := 0 to count - 1 do
+  for i := 0 to High(a) do
   begin
     dis := MatchingDissim(a[i], b);
     if dis <= best then
