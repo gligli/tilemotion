@@ -206,7 +206,7 @@ type
     function GetIsPredicted: Boolean;
     procedure SetIsPredicted(AValue: Boolean);
   public
-    procedure Reset(AKeepMirrors: Boolean);
+    procedure Reset(AKeepPalIdxs, AKeepMirrors: Boolean);
 
     property IsPredicted: Boolean read GetIsPredicted write SetIsPredicted;
     property IsMotion: Boolean read GetIsMotion;
@@ -293,7 +293,7 @@ type
   TFrame = class
   const
     CFrameTilesHaveRGBPixels = True;
-    CFrameTilesHavePalPixels = False;
+    CFrameTilesHavePalPixels = True;
     CFrameTileSize = SizeOf(TTile) + SizeOf(TRGBPixels) * Ord(CFrameTilesHaveRGBPixels) + SizeOf(TPalPixels) * Ord(CFrameTilesHavePalPixels);
   public
     Encoder: TTilingEncoder;
@@ -331,7 +331,7 @@ type
 
     function GetUsedTileCount: Integer;
     function GetUnpredictedTileCount: Integer;
-    procedure ResetTileMap(AKeepMirrors: Boolean);
+    procedure ResetTileMap(AKeepPalIdxs, AKeepMirrors: Boolean);
 
     procedure GetPredictExtents(ARadius, ADY, ADX: Integer; out oxmn, oxmx, oymn, oymx: Integer);
 
@@ -365,9 +365,9 @@ type
     ReconstructPSNR: Double;
 
     procedure DoPalettization;
-    function BuildQuantizeDataset(APalIdx: Integer): TDoubleDynArray2;
-    procedure QuantizeUsingYakmo(const ADataset: TDoubleDynArray2; APalIdx, AColorCount: Integer);
-    procedure QuantizePosterizerBased(APalIdx, APosterizeBpc: Integer);
+    procedure BuildQuantizeDataset(APalIdx: Integer; var ADataset: TDoubleDynArray2; var AWeights: TCardinalDynArray);
+    procedure QuantizeUsingYakmo(const ADataset: TDoubleDynArray2; const AWeights: TCardinalDynArray; APalIdx, AColorCount: Integer);
+    procedure QuantizePosterizerBased(APalIdx: Integer);
     procedure DoQuantization(APalIdx: Integer);
     procedure MakeShadowPalettes;
 
@@ -697,10 +697,11 @@ begin
     Flags -= [tmfPredicted];
 end;
 
-procedure TTileMapItemHelper.Reset(AKeepMirrors: Boolean);
+procedure TTileMapItemHelper.Reset(AKeepPalIdxs, AKeepMirrors: Boolean);
 begin
   TileIdx := -1;
-  PalIdx := -1;
+  if not AKeepPalIdxs then
+    PalIdx := -1;
   Error := High(Cardinal);
   MotionX := 0;
   MotionY := 0;
@@ -1209,65 +1210,76 @@ begin
   Assert(YakmoDSIdx = DSLen - 1);
 end;
 
-function TKeyFrame.BuildQuantizeDataset(APalIdx: Integer): TDoubleDynArray2;
+procedure TKeyFrame.BuildQuantizeDataset(APalIdx: Integer; var ADataset: TDoubleDynArray2; var AWeights: TCardinalDynArray);
 const
   cFeatureCount = 3;
 var
-  di, ty, tx, sy, sx, iTile, iFrm, DSLen: Integer;
+  di, ty, tx, sy, sx, iFrm, iCol, DSLen, col: Integer;
   rr, gg, bb: Integer;
   Frame: TFrame;
   TMI: PTileMapItem;
   Tile: PTile;
-  TileUsage: TBooleanDynArray;
+  ColorsCnt: TCardinalDynArray;
 begin
-  SetLength(TileUsage, Length(Encoder.FTiles));
+  SetLength(ColorsCnt, 1 shl (cBitsPerComp * cColorCpns));
 
   DSLen := 0;
   for iFrm := StartFrame to EndFrame do
   begin
     Frame := Encoder.FFrames[iFrm];
 
-    for sy := 0 to Encoder.FTileMapHeight - 1 do
-      for sx := 0 to Encoder.FTileMapWidth - 1 do
-      begin
-        TMI := @Frame.TileMap[sy, sx];
-
-        if (TMI^.TileIdx >= 0) and (TMI^.PalIdx = APalIdx) and not TileUsage[TMI^.TileIdx] then
+    Frame.AcquireFrameTiles;
+    try
+      for sy := 0 to Encoder.FTileMapHeight - 1 do
+        for sx := 0 to Encoder.FTileMapWidth - 1 do
         begin
-          TileUsage[TMI^.TileIdx] := True;
-          Inc(DSLen, sqr(cTileWidth));
+          TMI := @Frame.TileMap[sy, sx];
+
+          if (TMI^.TileIdx >= 0) and (TMI^.PalIdx = APalIdx) then
+          begin
+            Tile := Frame.FrameTiles[sy * Encoder.FTileMapWidth + sx];
+
+            for ty := 0 to cTileWidth - 1 do
+              for tx := 0 to cTileWidth - 1 do
+              begin
+                col := Tile^.RGBPixels[ty, tx];
+
+                if ColorsCnt[col] = 0 then
+                  Inc(DSLen);
+                Inc(ColorsCnt[col]);
+              end;
+          end;
         end;
-      end;
+    finally
+      Frame.ReleaseFrameTiles;
+    end;
   end;
 
-  if DSLen <= 0 then
-    Exit;
-
-  SetLength(Result, DSLen, cFeatureCount);
+  SetLength(ADataset, DSLen, cFeatureCount);
+  SetLength(AWeights, DSLen);
 
   di := 0;
-  for iTile := 0 to High(Encoder.FTiles) do
+  for iCol := 0 to High(ColorsCnt) do
   begin
-    Tile := Encoder.FTiles[iTile];
-
-    if TileUsage[iTile] then
+    if ColorsCnt[iCol] > 0 then
     begin
-      for ty := 0 to cTileWidth - 1 do
-        for tx := 0 to cTileWidth - 1 do
-        begin
-          FromRGB(Tile^.RGBPixels[ty, tx], rr, gg, bb);
+      FromRGB(iCol, rr, gg, bb);
 
-          Result[di, 0] := rr;
-          Result[di, 1] := gg;
-          Result[di, 2] := bb;
-          Inc(di);
-        end;
+      AWeights[di] := ColorsCnt[iCol];
+
+      ADataset[di, 0] := rr;
+      ADataset[di, 1] := gg;
+      ADataset[di, 2] := bb;
+      Inc(di);
     end;
   end;
   Assert(di = DSLen);
+
+  WriteLn(Index:8,APalIdx:8,DSLen:8);
 end;
 
-procedure TKeyFrame.QuantizeUsingYakmo(const ADataset: TDoubleDynArray2; APalIdx, AColorCount: Integer);
+procedure TKeyFrame.QuantizeUsingYakmo(const ADataset: TDoubleDynArray2; const AWeights: TCardinalDynArray; APalIdx,
+  AColorCount: Integer);
 const
   cFeatureCount = 3;
 var
@@ -1299,7 +1311,7 @@ begin
 
   Yakmo := yakmo_create(AColorCount, 1, cYakmoMaxIterations, 1, 0, 0, 0);
   try
-    yakmo_load_train_data(Yakmo, DSLen, cFeatureCount, PPDouble(@ADataset[0]));
+    yakmo_load_train_data_weighted(Yakmo, DSLen, cFeatureCount, PPDouble(@ADataset[0]), @AWeights[0]);
     yakmo_train_on_data(Yakmo, @Clusters[0]);
     yakmo_get_centroids(Yakmo, PPDouble(@Centroids[0]));
   finally
@@ -1333,7 +1345,7 @@ begin
   end;
 end;
 
-procedure TKeyFrame.QuantizePosterizerBased(APalIdx, APosterizeBpc: Integer);
+procedure TKeyFrame.QuantizePosterizerBased(APalIdx: Integer);
 const
   cAddlColors : array[0..1] of Integer = ($ffffff, $000000);
 
@@ -1392,6 +1404,7 @@ var
   DPItem: PDetailedColor;
   DPal: TDetailedPalette;
   Dataset: TDoubleDynArray2;
+  Weights: TCardinalDynArray;
 begin
   bestUniqueColCount := -1;
   bestPbColCount := -1;
@@ -1401,12 +1414,12 @@ begin
 
   // build a ADataset of RGB pixels
 
-  Dataset := BuildQuantizeDataset(APalIdx);
+  BuildQuantizeDataset(APalIdx, Dataset, Weights);
 
   repeat
     // call appropriate method
 
-    QuantizeUsingYakmo(Dataset, APalIdx, pbColCount);
+    QuantizeUsingYakmo(Dataset, Weights, APalIdx, pbColCount);
 
     // posterize palette
 
@@ -1446,7 +1459,7 @@ begin
 
   // call appropriate method
 
-  QuantizeUsingYakmo(Dataset, APalIdx, bestPbColCount);
+  QuantizeUsingYakmo(Dataset, Weights, APalIdx, bestPbColCount);
 
   // posterize palette
 
@@ -1501,7 +1514,7 @@ begin
   try
     // do quantize
 
-    QuantizePosterizerBased(APalIdx, cMDBitsPerComp);
+    QuantizePosterizerBased(APalIdx);
 
     // split most used colors into tile palettes
 
@@ -1659,7 +1672,7 @@ begin
   SetLength(TileMap, Encoder.FTileMapHeight, Encoder.FTileMapWidth);
   for sy := 0 to Encoder.FTileMapHeight - 1 do
     for sx := 0 to Encoder.FTileMapWidth - 1 do
-      TileMap[sy, sx].Reset(False);
+      TileMap[sy, sx].Reset(False, False);
 end;
 
 destructor TFrame.Destroy;
@@ -1791,13 +1804,13 @@ begin
     end;
 end;
 
-procedure TFrame.ResetTileMap(AKeepMirrors: Boolean);
+procedure TFrame.ResetTileMap(AKeepPalIdxs, AKeepMirrors: Boolean);
 var
   sy, sx: Integer;
 begin
   for sy := 0 to Encoder.FTileMapHeight - 1 do
     for sx := 0 to Encoder.FTileMapWidth - 1 do
-      TileMap[sy,sx].Reset(AKeepMirrors);
+      TileMap[sy,sx].Reset(AKeepPalIdxs, AKeepMirrors);
 end;
 
 
@@ -1963,7 +1976,7 @@ var
     TMI := @TileMap[sy, sx];
     FrameTile := FrameTiles[AIndex];
 
-    Encoder.ConvertToCpnPixels(FrameTile^, False, False, FrameTile^.VMirror_Initial, False, nil, CurCpnPixels);
+    Encoder.ConvertToCpnPixels(FrameTile^, True, False, FrameTile^.VMirror_Initial, False, PKeyFrame.Palettes[FrameTile^.PalIdx].PaletteRGB, CurCpnPixels);
     Encoder.ComputeCpnPixelsPsyVisFeatures(CurCpnPixels, pvsPSNRHVS, cColorCpns, @CurDCT[0]);
 
     dx := sx shl cTileWidthBits;
@@ -2245,7 +2258,7 @@ var
 
     FrameTile := FrameTiles[AIndex];
 
-    Encoder.ConvertToCpnPixels(FrameTile^, False, False, False, False, nil, CpnPixels);
+    Encoder.ConvertToCpnPixels(FrameTile^, True, False, False, False, PKeyFrame.Palettes[FrameTile^.PalIdx].PaletteRGB, CpnPixels);
     Encoder.ComputeCpnPixelsPsyVisFeatures(CpnPixels, pvsPSNRHVS, cColorCpns, @FTDCT[0]);
 
     dsIdx := ann_kdtree_short_search(DS^.ANN, @FTDCT[0], 0, @err);
@@ -2571,8 +2584,52 @@ procedure TTilingEncoder.Dither;
     if VMirror then VMirrorTile(Tile^);
   end;
 
+  procedure DoDitherFT(AIndex: PtrInt; AData: Pointer);
+  var
+    Frame: TFrame absolute AData;
+    iPal, bestPal: Integer;
+    v, best: Cardinal;
+    HMirror, VMirror: Boolean;
+    KF: TKeyFrame;
+    Tile: PTile;
+    PlainDCT, DCT: TDCT;
+  begin
+    Tile := Frame.FrameTiles[AIndex];
+
+    KF := Frame.PKeyFrame;
+
+    ComputeTilePsyVisFeatures(Tile^, pvsPSNRHVS, False, False, False, False, cColorCpns, nil, @PlainDCT[0]);
+
+    bestPal := -1;
+    best := High(Cardinal);
+    for iPal := 0 to High(KF.Palettes) do
+    begin
+      DitherTile(Tile^, KF.Palettes[iPal].MixingPlan);
+      ComputeTilePsyVisFeatures(Tile^, pvsPSNRHVS, True, False, False, False, cColorCpns, KF.Palettes[iPal].PaletteRGB, @DCT[0]);
+
+      v := CompareEuclideanDCTPtr_asm(@PlainDCT[0], @DCT[0]);
+
+      if v < best then
+      begin
+        best := v;
+        bestPal := iPal;
+      end;
+    end;
+
+    DitherTile(Tile^, KF.Palettes[bestPal].MixingPlan);
+    Tile^.PalIdx := bestPal;
+
+    GetTileHVMirrorHeuristics(Tile^, True, HMirror, VMirror);
+
+    Tile^.VMirror_Initial := Tile^.VMirror_Initial xor VMirror;
+
+    if VMirror then VMirrorTile(Tile^);
+  end;
+
 var
-  iKF, iPal: Integer;
+  iFrm, iKF, iPal: Integer;
+  Frame: TFrame;
+  MTPool: TMTPool;
 begin
   if Length(FFrames) = 0 then
     Exit;
@@ -2588,7 +2645,29 @@ begin
 
   TMTPool.DoStandaloneLocalProc(@DoDither, 0, High(FTiles), MaxThreadCount);
 
-  ProgressRedraw(2, 'Dither');
+  ProgressRedraw(2, 'DitherTiles');
+
+  MTPool := TMTPool.Create(MaxThreadCount);
+  try
+    for iFrm := 0 to High(FFrames) do
+    begin
+      Frame := FFrames[iFrm];
+
+      Frame.AcquireFrameTiles;
+      try
+        MTPool.DoLocalProc(@DoDitherFT, 0, FTileMapSize - 1, Frame);
+      finally
+        Frame.CompressFrameTiles;
+        Frame.ReleaseFrameTiles;
+      end;
+
+      Write(iFrm:8, ' / ', Length(FFrames):8, #13);
+    end;
+  finally
+    MTPool.Free;
+  end;
+
+  ProgressRedraw(3, 'DitherFrames');
 end;
 
 procedure TTilingEncoder.Reduce;
@@ -2769,7 +2848,7 @@ begin
 
         Frame.AcquireFrameTiles;
         try
-          Frame.ResetTileMap(True);
+          Frame.ResetTileMap(True, True);
 
           Frame.Reconstruct(MTPool, FrameBuffer);
 
@@ -4500,7 +4579,19 @@ begin
               vmir := False;
             end;
 
-            DrawRGBTile(TempBuf, nil, tilePtr, 0, 0, False, vmir, True);
+            pal := nil;
+            if FRenderOutputDithered then
+              if FRenderPaletteIndex < 0 then
+              begin
+                if InRange(tilePtr^.PalIdx, 0, High(Frame.PKeyFrame.Palettes)) then
+                  pal := Frame.PKeyFrame.Palettes[tilePtr^.PalIdx].PaletteRGB;
+              end
+              else
+              begin
+                pal := Frame.PKeyFrame.Palettes[FRenderPaletteIndex].PaletteRGB;
+              end;
+
+            DrawRGBTile(TempBuf, pal, tilePtr, 0, 0, False, vmir, True);
 
             BlitBuffer(TempBuf, pFB, sy, sx, FInputBitmap.Width);
           end;
