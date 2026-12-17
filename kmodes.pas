@@ -427,7 +427,7 @@ asm
 end;
 
 procedure UpdateMinDistance_Asm(item_rcx: PByte; list_rdx: PPByte; used_r8: PBoolean; mindist_r9: PUInt64; count: Integer); register; assembler;
-label loop, used, start;
+label loop, used, start, done;
 asm
   push rbx
   push rcx
@@ -464,7 +464,6 @@ asm
 
   loop:
     mov rcx, qword ptr [list_rdx]
-    add list_rdx, 8
 
     movdqu xmm0, oword ptr [rcx]
     movdqu xmm1, oword ptr [rcx + $10]
@@ -513,16 +512,21 @@ asm
 
     used:
 
+    add list_rdx, 8
     inc used_r8
     add mindist_r9, 8
 
     start:
 
-    test byte ptr [used_r8], 0
+    cmp list_rdx, rbx
+    je done
+
+    cmp byte ptr [used_r8], 0
     jne used
 
-    cmp list_rdx, rbx
-    jne loop
+    jmp loop
+
+done:
 
   movdqu xmm0, oword ptr [rsp]
   movdqu xmm1, oword ptr [rsp + $10]
@@ -1012,12 +1016,14 @@ begin
       end;
       converged := converged  or (moves = 0);
 
-      if cost < bestcost then
+      if cost <= bestcost then
       begin
         bestitr := itr;
         bestcost := cost;
         bestmembship := Copy(membship);
-        bestcentroids := Copy(centroids);
+        SetLength(bestcentroids, Length(centroids));
+        for i := 0 to High(centroids) do
+          bestcentroids[i] := Copy(centroids[i]);
       end;
 
       prevcost := cost;
