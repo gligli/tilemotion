@@ -20,7 +20,7 @@ type
   TCroppingMode = (cmZoom, cmLetterbox, cmPanAndScan);
 
 const
-  cEncoderStepLen: array[TEncoderStep] of Integer = ({esAll} -1, {esLoad} 5, {esPreparePalettes} 4, {esDither} 2, {esReduce} 2, {esReconstruct} 2, {esReindex} 3, {esSave} 1);
+  cEncoderStepLen: array[TEncoderStep] of Integer = ({esAll} -1, {esLoad} 5, {esPreparePalettes} 4, {esDither} 2, {esReduce} 3, {esReconstruct} 2, {esReindex} 3, {esSave} 1);
 
 type
   // GliGli's TileMotion header structs and commands
@@ -2609,14 +2609,30 @@ end;
 
 procedure TTilingEncoder.Reduce;
 var
-  di, iFT, iFrm, iCentroid, iDupKFFF: Integer;
+  KMDataset: TByteDynArray2;
+  KMCentroids: TByteDynArray2;
+
+  procedure DoCentroid(AIndex: PtrInt; AData: Pointer);
+  var
+    dsIdx: Integer;
+    Tile: PTile;
+    bestDissim: UInt64;
+  begin
+    Tile := FTiles[AIndex];
+
+    Tile^.Active := True;
+    Tile^.UseCount := 1;
+
+    dsIdx := GetMinMatchingDissim(KMDataset, KMCentroids[AIndex], bestDissim);
+
+    Move(KMDataset[dsIdx, 0], Tile^.GetPalPixelsPtr^[0, 0], SizeOf(TPalPixels));
+  end;
+
+var
+  di, iFT, iFrm, iDupKFFF: Integer;
   Frame: TFrame;
   KModes: TKModes;
-  KMDataset: TByteDynArray2;
   KMLabels: TIntegerDynArray;
-  KMCentroids: TByteDynArray2;
-  Tile: PTile;
-  bestDissim: UInt64;
 begin
   if Length(FFrames) = 0 then
     Exit;
@@ -2653,26 +2669,17 @@ begin
   KModes := TKModes.Create(MaxThreadCount, -1, 2);
   try
     KModes.ComputeKModes(KMDataset, FGlobalTilingTileCount, 1, FPaletteSize, KMLabels, KMCentroids);
-
-    TTile.Array1DDispose(FTiles);
-    FTiles := TTile.Array1DNew(Length(KMCentroids), True, True);
-
-    for iCentroid := 0 to High(KMCentroids) do
-    begin
-      Tile := FTiles[iCentroid];
-
-      Tile^.Active := True;
-      Tile^.UseCount := 1;
-
-      di := GetMinMatchingDissim(KMDataset, KMCentroids[iCentroid], bestDissim);
-
-      Move(KMDataset[di, 0], Tile^.GetPalPixelsPtr^[0, 0], SizeOf(TPalPixels));
-    end;
   finally
     KModes.Free;
   end;
 
   ProgressRedraw(2, 'Reduce');
+
+  TTile.Array1DDispose(FTiles);
+  FTiles := TTile.Array1DNew(Length(KMCentroids), True, True);
+  TMTPool.DoStandaloneLocalProc(@DoCentroid, 0, High(KMCentroids), MaxThreadCount);
+
+  ProgressRedraw(3, 'BuildTiles');
 end;
 
 procedure TTilingEncoder.Reconstruct;
