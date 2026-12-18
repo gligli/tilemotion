@@ -2664,9 +2664,11 @@ var
   end;
 
 var
-  di, iFT, iFrm, iDupKFFF, bin, eqtcAcc, actualTileCount: Integer;
+  di, iFT, iFrm, iLine, iDS, iDupKFFF, bin, acc, statsAcc, actualTileCount: Integer;
   Frame: TFrame;
   MTPool: TMTPool;
+  statsCounters: array[0 .. Sqr(cTileWidth) - 1, 0 .. cMDPaletteSize - 1] of Integer;
+  BinStats: array[0 .. Sqr(cTileWidth) - 1] of Cardinal;
 begin
   if Length(FFrames) = 0 then
     Exit;
@@ -2674,6 +2676,7 @@ begin
   ProgressRedraw(0, '', esReduce);
 
   FillChar(KMBinSize, SizeOf(KMBinSize), 0);
+  FillChar(BinTileCount, SizeOf(BinTileCount), 0);
   SetLength(KMDataset, (Length(FFrames) + Length(FKeyFrames)) * FTileMapSize, cKModesFeatureCount);
   SetLength(KMBin, Length(KMDataset));
 
@@ -2701,15 +2704,29 @@ begin
   Assert(di = Length(KMDataset));
   WriteLn;
 
-  eqtcAcc := 0;
-  for bin := 0 to Sqr(cTileWidth) - 1 do
-    eqtcAcc += EqualQualityTileCount(KMBinSize[bin]);
-  actualTileCount := 0;
+  statsAcc := 0;
   for bin := 0 to Sqr(cTileWidth) - 1 do
   begin
-    BinTileCount[bin] := Ceil(EqualQualityTileCount(KMBinSize[bin]) * FGlobalTilingTileCount / eqtcAcc);
-    actualTileCount += BinTileCount[bin];
+    FillChar(statsCounters, SizeOf(statsCounters), 0);
+    for iDS := 0 to High(KMDataset) do
+      if KMBin[iDS] = bin then
+        for iLine := 0 to Sqr(cTileWidth) - 1 do
+          Inc(statsCounters[iLine, KMDataset[iDS, iLine]]);
+
+    acc := 0;
+    for iLine := 0 to Sqr(cTileWidth) - 1 do
+      acc += SumInt(statsCounters[iLine]) - MaxIntValue(statsCounters[iLine]);
+
+    BinStats[bin] := acc;
+    statsAcc += acc;
   end;
+  actualTileCount := 0;
+  for bin := 0 to Sqr(cTileWidth) - 1 do
+    if KMBinSize[bin] > 0 then
+    begin
+      BinTileCount[bin] := Max(1, BinStats[bin] * FGlobalTilingTileCount div statsAcc);
+      actualTileCount += BinTileCount[bin];
+    end;
 
   ProgressRedraw(1, 'BuildDataset');
 
