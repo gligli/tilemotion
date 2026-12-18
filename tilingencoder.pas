@@ -524,6 +524,7 @@ type
 
     function GetTileCount(AActiveOnly: Boolean): Integer;
     procedure DitherTile(var ATile: TTile; var Plan: TMixingPlan);
+    class function GetTileHighestSameIndexCount(const ATile: TTile): Byte;
     class function GetTileZoneSum(const ATile: TTile; AOnPal: Boolean; x, y, w, h: Integer): Integer;
     class procedure GetTileHVMirrorHeuristics(const ATile: TTile; AOnPal: Boolean; out AHMirror, AVMirror: Boolean);
     class procedure HMirrorTile(var ATile: TTile; APalOnly: Boolean = False);
@@ -1111,9 +1112,8 @@ var
 
   procedure DoDCT(ATile: PTile);
   var
-    iDCT, dsIdx, ty, tx: Integer;
+    dsIdx, ty, tx: Integer;
     CpnPixels: TCpnPixels;
-    DCT: array[0 .. cTileDCTSize - 1] of Double;
   begin
     Assert(ATile^.Active);
 
@@ -2608,37 +2608,74 @@ end;
 
 procedure TTilingEncoder.Reduce;
 var
+  startTile: Integer;
   KMDataset: TByteDynArray2;
-  KMCentroids: TByteDynArray2;
+  KMCentroids: TByteDynArray3;
+  KMBin: TByteDynArray;
+  KMBinSize: array[0 .. Sqr(cTileWidth) - 1] of Cardinal;
+  BinTileCount: array[0 .. Sqr(cTileWidth) - 1] of Cardinal;
+
+  procedure DoKModes(AIndex: PtrInt; AData: Pointer);
+  var
+    iDS, binDSIdx: Integer;
+    KMBinDataset: TByteDynArray2;
+    KMLabels: TIntegerDynArray;
+    KModes: TKModes;
+  begin
+    if KMBinSize[AIndex] = 0 then
+      Exit;
+
+    SetLength(KMBinDataset, KMBinSize[AIndex]);
+
+    binDSIdx := 0;
+    for iDS := 0 to High(KMDataset) do
+      if KMBin[iDS] = AIndex then
+      begin
+        KMBinDataset[binDSIdx] := KMDataset[iDS];
+        Inc(binDSIdx);
+      end;
+    Assert(binDSIdx = KMBinSize[AIndex]);
+
+    KModes := TKModes.Create(2, -1, 0);
+    try
+      KModes.ComputeKModes(KMBinDataset, BinTileCount[AIndex], 1, FPaletteSize, KMLabels, KMCentroids[AIndex]);
+    finally
+      KModes.Free;
+    end;
+
+    WriteLn('Bin: ', AIndex:2, ' Size: ', KMBinSize[AIndex]:8, ' TileCount: ', BinTileCount[AIndex]:8);
+  end;
 
   procedure DoCentroid(AIndex: PtrInt; AData: Pointer);
   var
+    binIdx: PInteger absolute AData;
     dsIdx: Integer;
     Tile: PTile;
     bestDissim: UInt64;
   begin
-    Tile := FTiles[AIndex];
+    Tile := FTiles[startTile + AIndex];
 
     Tile^.Active := True;
     Tile^.UseCount := 1;
 
-    dsIdx := GetMinMatchingDissim(KMDataset, KMCentroids[AIndex], bestDissim);
+    dsIdx := GetMinMatchingDissim(KMDataset, KMCentroids[binIdx^, AIndex], bestDissim);
 
     Move(KMDataset[dsIdx, 0], Tile^.GetPalPixelsPtr^[0, 0], SizeOf(TPalPixels));
   end;
 
 var
-  di, iFT, iFrm, iDupKFFF: Integer;
+  di, iFT, iFrm, iDupKFFF, bin, eqtcAcc, actualTileCount: Integer;
   Frame: TFrame;
-  KModes: TKModes;
-  KMLabels: TIntegerDynArray;
+  MTPool: TMTPool;
 begin
   if Length(FFrames) = 0 then
     Exit;
 
   ProgressRedraw(0, '', esReduce);
 
+  FillChar(KMBinSize, SizeOf(KMBinSize), 0);
   SetLength(KMDataset, (Length(FFrames) + Length(FKeyFrames)) * FTileMapSize, cKModesFeatureCount);
+  SetLength(KMBin, Length(KMDataset));
 
   di := 0;
   for iFrm := 0 to High(FFrames) do
@@ -2651,10 +2688,11 @@ begin
         for iFT := 0 to FTileMapSize - 1 do
         begin
           Move(Frame.FrameTiles[iFT]^.GetPalPixelsPtr^[0, 0], KMDataset[di, 0], SizeOf(TPalPixels));
+          KMBin[di] := GetTileHighestSameIndexCount(Frame.FrameTiles[iFT]^) - 1;
+          Inc(KMBinSize[KMBin[di]]);
           Inc(di);
         end;
     finally
-      Frame.CompressFrameTiles;
       Frame.ReleaseFrameTiles;
     end;
 
@@ -2663,20 +2701,38 @@ begin
   Assert(di = Length(KMDataset));
   WriteLn;
 
+  eqtcAcc := 0;
+  for bin := 0 to Sqr(cTileWidth) - 1 do
+    eqtcAcc += EqualQualityTileCount(KMBinSize[bin]);
+  actualTileCount := 0;
+  for bin := 0 to Sqr(cTileWidth) - 1 do
+  begin
+    BinTileCount[bin] := Ceil(EqualQualityTileCount(KMBinSize[bin]) * FGlobalTilingTileCount / eqtcAcc);
+    actualTileCount += BinTileCount[bin];
+  end;
+
   ProgressRedraw(1, 'BuildDataset');
 
-  KModes := TKModes.Create(MaxThreadCount, -1, 2);
-  try
-    KModes.ComputeKModes(KMDataset, FGlobalTilingTileCount, 1, FPaletteSize, KMLabels, KMCentroids);
-  finally
-    KModes.Free;
-  end;
+  SetLength(KMCentroids, Sqr(cTileWidth));
+  TMTPool.DoStandaloneLocalProc(@DoKModes, 0, Sqr(cTileWidth) - 1, MaxThreadCount);
 
   ProgressRedraw(2, 'Reduce');
 
   TTile.Array1DDispose(FTiles);
-  FTiles := TTile.Array1DNew(Length(KMCentroids), True, True);
-  TMTPool.DoStandaloneLocalProc(@DoCentroid, 0, High(KMCentroids), MaxThreadCount);
+  FTiles := TTile.Array1DNew(actualTileCount, True, True);
+
+  MTPool := TMTPool.Create(MaxThreadCount);
+  try
+    startTile := 0;
+    for bin := 0 to Sqr(cTileWidth) - 1 do
+      if Length(KMCentroids[bin]) > 0 then
+      begin
+        MTPool.DoLocalProc(@DoCentroid, 0, High(KMCentroids[bin]), @bin);
+        startTile += Length(KMCentroids[bin]);
+      end;
+  finally
+    MTPool.Free;
+  end;
 
   ProgressRedraw(3, 'BuildTiles');
 end;
@@ -3309,6 +3365,23 @@ begin
   finally
     if ATile.VMirror_Initial then VMirrorTile(ATile);
   end;
+end;
+
+class function TTilingEncoder.GetTileHighestSameIndexCount(const ATile: TTile): Byte;
+var
+  iStat, tx, ty: Integer;
+  stats: array[0 .. Sqr(cTileWidth) - 1] of Byte;
+begin
+  FillChar(stats, SizeOf(stats), 0);
+
+  for ty := 0 to cTileWidth - 1 do
+    for tx := 0 to cTileWidth - 1 do
+      Inc(stats[ATile.PalPixels[ty, tx]]);
+
+  Result := 0;
+  for iStat := 0 to High(stats) do
+    if stats[iStat] >= Result then
+      Result := stats[iStat];
 end;
 
 procedure TTilingEncoder.SetDitheringYliluoma2MixedColors(AValue: Integer);
