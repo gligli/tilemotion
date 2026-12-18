@@ -2607,8 +2607,10 @@ begin
 end;
 
 procedure TTilingEncoder.Reduce;
+const
+  cBinCountShift = 1;
 var
-  startTile: Integer;
+  startTile, activeBinCount: Integer;
   KMDataset: TByteDynArray2;
   KMCentroids: TByteDynArray3;
   KMBin: TByteDynArray;
@@ -2636,7 +2638,7 @@ var
       end;
     Assert(binDSIdx = KMBinSize[AIndex]);
 
-    KModes := TKModes.Create(2, -1, 0);
+    KModes := TKModes.Create((MaxThreadCount - 1) div activeBinCount + 1, -1, 0);
     try
       KModes.ComputeKModes(KMBinDataset, BinTileCount[AIndex], 1, FPaletteSize, KMLabels, KMCentroids[AIndex]);
     finally
@@ -2668,7 +2670,7 @@ var
   Frame: TFrame;
   MTPool: TMTPool;
   statsCounters: array[0 .. Sqr(cTileWidth) - 1, 0 .. cMDPaletteSize - 1] of Integer;
-  BinStats: array[0 .. Sqr(cTileWidth) - 1] of Cardinal;
+  binStats: array[0 .. Sqr(cTileWidth) - 1] of Cardinal;
 begin
   if Length(FFrames) = 0 then
     Exit;
@@ -2691,7 +2693,7 @@ begin
         for iFT := 0 to FTileMapSize - 1 do
         begin
           Move(Frame.FrameTiles[iFT]^.GetPalPixelsPtr^[0, 0], KMDataset[di, 0], SizeOf(TPalPixels));
-          KMBin[di] := GetTileHighestSameIndexCount(Frame.FrameTiles[iFT]^) - 1;
+          KMBin[di] := (GetTileHighestSameIndexCount(Frame.FrameTiles[iFT]^) - 1) shr cBinCountShift;
           Inc(KMBinSize[KMBin[di]]);
           Inc(di);
         end;
@@ -2717,15 +2719,17 @@ begin
     for iLine := 0 to Sqr(cTileWidth) - 1 do
       acc += SumInt(statsCounters[iLine]) - MaxIntValue(statsCounters[iLine]);
 
-    BinStats[bin] := acc;
+    binStats[bin] := acc;
     statsAcc += acc;
   end;
   actualTileCount := 0;
+  activeBinCount := 0;
   for bin := 0 to Sqr(cTileWidth) - 1 do
     if KMBinSize[bin] > 0 then
     begin
-      BinTileCount[bin] := Max(1, BinStats[bin] * FGlobalTilingTileCount div statsAcc);
+      BinTileCount[bin] := Max(1, binStats[bin] * FGlobalTilingTileCount div statsAcc);
       actualTileCount += BinTileCount[bin];
+      Inc(activeBinCount);
     end;
 
   ProgressRedraw(1, 'BuildDataset');
