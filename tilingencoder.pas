@@ -1111,7 +1111,7 @@ var
 
   procedure DoDCT(ATile: PTile);
   var
-    iDCT, dsIdx: Integer;
+    iDCT, dsIdx, ty, tx: Integer;
     CpnPixels: TCpnPixels;
     DCT: array[0 .. cTileDCTSize - 1] of Double;
   begin
@@ -1120,13 +1120,12 @@ var
     dsIdx := InterLockedIncrement(YakmoDSIdx);
 
     Encoder.ConvertToCpnPixels(ATile^, False, True, False, False, nil, CpnPixels);
-    Encoder.ComputeCpnPixelsPsyVisFeaturesDouble(CpnPixels, Encoder.DitheringMode, cColorCpns, @DCT[0]);
 
-    for iDCT := 0 to sqr(cTileWidth) - 1 do
-    begin
-      YakmoDataset[dsIdx, iDCT * 2 + 0] := DCT[iDCT * cColorCpns + 1];
-      YakmoDataset[dsIdx, iDCT * 2 + 1] := DCT[iDCT * cColorCpns + 2];
-    end;
+    for ty := 0 to cTileWidth - 1 do
+      for tx := 0 to cTileWidth - 1 do
+        CpnPixels[0, ty, tx] *= 0.25;
+
+    Encoder.ComputeCpnPixelsPsyVisFeaturesDouble(CpnPixels, Encoder.DitheringMode, cColorCpns, @YakmoDataset[dsIdx, 0]);
   end;
 
 var
