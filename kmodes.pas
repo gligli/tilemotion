@@ -52,7 +52,6 @@ type
     MaxIter, NumClusters, NumThreads, NumAttrs, NumPoints: Integer;
     Log: Integer;
     LogLabel: String;
-    Concurrency: PInteger;
     FGMMD: TGMMD;
     FMTPool: TMTPool;
 
@@ -64,7 +63,7 @@ type
     function InitFarthestFirst(InitPoint: Integer): TByteDynArray2;  // negative init_point means randomly chosen
     procedure MovePointCat(const point: TByteDynArray; ipoint, to_clust, from_clust: Integer);
   public
-    constructor Create(aNumThreads: Integer = 0; aMaxIter: Integer = -1; aLog: Integer = 1; aLogLabel: String = ''; aConcurrency: PInteger = nil);
+    constructor Create(aNumThreads: Integer = 0; aMaxIter: Integer = -1; aLog: Integer = 1; aLogLabel: String = '');
     destructor Destroy; override;
     function ComputeKModes(const ADataset: TByteDynArray2; ANumClusters, ANumInit, ANumModalities: Integer; out FinalLabels: TIntegerDynArray; out FinalCentroids: TByteDynArray2): Integer;
     // negative n_init means use -n_init as starting point
@@ -676,7 +675,7 @@ var
   var
     UMD: TUMD;
   begin
-    if (NumThreads <= 1) and not Assigned(Concurrency) then
+    if (NumThreads <= 1) or (NumPoints <= cBinSize) then
     begin
       UpdateMinDistance_Asm(@X[icenter, 0], PPByte(@X[0]), @used[0], @mindistance[0], NumPoints);
     end
@@ -758,17 +757,16 @@ begin
   end;
 end;
 
-constructor TKModes.Create(aNumThreads: Integer; aMaxIter: Integer; aLog: Integer; aLogLabel: String;
- aConcurrency: PInteger);
+constructor TKModes.Create(aNumThreads: Integer; aMaxIter: Integer; aLog: Integer; aLogLabel: String);
 begin
   inherited Create;
 
-  FMTPool := TMTPool.Create(aNumThreads);
   Self.MaxIter := aMaxIter;
-  Self.NumThreads := aNumThreads;
+  Self.NumThreads := IfThen(aNumThreads <= 0, HalfNumberOfProcessors, aNumThreads);
   Self.Log := aLog;
   Self.LogLabel := aLogLabel;
-  Self.Concurrency := aConcurrency;
+
+  FMTPool := TMTPool.Create(Self.NumThreads);
 end;
 
 destructor TKModes.Destroy;
@@ -824,7 +822,7 @@ begin
   begin
     last := min((bin + 1) * cBinSize, NumPoints) - 1;
 
-    if (NumThreads <= 1) and not Assigned(Concurrency) then
+    if NumThreads <= 1 then
     begin
       for ipoint := bin * cBinSize to last do
         clust[ipoint] := GetMinMatchingDissim(centroids, X[ipoint], dis[ipoint]);
@@ -952,7 +950,7 @@ begin
         FillDWord(cl_attr_freq[j, i, 0], ANumModalities, 0);
 
 
-    if (NumThreads <= 1) and not Assigned(Concurrency) then
+    if NumThreads <= 1 then
     begin
       for ipoint := 0 to NumPoints - 1 do
         membship[ipoint] := GetMinMatchingDissim(centroids, X[ipoint], dis);
@@ -1053,7 +1051,7 @@ begin
 
   FinalLabels := all[j].Labels;
   FinalCentroids := all[j].Centroids;
-  Result := Length(FinalCentroids);
+  Result := all[j].NIter;
 end;
 
 end.

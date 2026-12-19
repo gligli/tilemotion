@@ -3391,7 +3391,7 @@ end;
 class function TTilingEncoder.GetTileHighestSameIndexCount(const ATile: TTile): Byte;
 var
   iStat, tx, ty: Integer;
-  stats: array[0 .. Sqr(cTileWidth) - 1] of Byte;
+  stats: array[0 .. cMDPaletteSize - 1] of Byte;
 begin
   FillChar(stats, SizeOf(stats), 0);
 
@@ -4900,10 +4900,15 @@ var
 var
   i, j, rng: Integer;
   rr, gg, bb: Byte;
+  seed: Cardinal;
   l, a, b, y, u, v: TFloat;
   DCT: array [0..cTileDCTSize-1] of Double;
   T, T2: PTile;
   pool: TMTPool;
+  km: TKModes;
+  kmds: TByteDynArray2;
+  kml: TIntegerDynArray;
+  kmc: TByteDynArray2;
 begin
   InitLuts;
 
@@ -4977,6 +4982,20 @@ begin
     finally
       pool.Free;
     end;
+  end;
+
+  seed := CRandomSeed;
+  SetLength(kmds, 1000, cKModesFeatureCount);
+  for j := 0 to High(kmds) do
+    for i := 0 to cKModesFeatureCount - 1 do
+      kmds[j, i] := RandInt(cMDPaletteSize, seed);
+
+  km := TKModes.Create(0, -1, 0);
+  try
+    i := km.ComputeKModes(kmds, 50, 1, cMDPaletteSize, kml, kmc);
+    Assert(i = 6, 'TKModes wrong number of iterations');
+  finally
+    km.Free;
   end;
 end;
 
