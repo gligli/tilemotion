@@ -1104,8 +1104,6 @@ end;
 { TKeyFrame }
 
 procedure TKeyFrame.DoPalettization;
-const
-  cFeatureCount = 2 * sqr(cTileWidth);
 var
   YakmoDSIdx: Integer;
   YakmoDataset: TDoubleDynArray2;
@@ -1144,7 +1142,7 @@ begin
 
   if DSLen > Encoder.PaletteCountSetting then
   begin
-    SetLength(YakmoDataset, DSLen, cFeatureCount);
+    SetLength(YakmoDataset, DSLen, cTileDCTSize);
 
     YakmoDSIdx := -1;
     for iFrm := StartFrame to EndFrame do
@@ -1163,7 +1161,7 @@ begin
 
     Yakmo := yakmo_create(Encoder.PaletteCountSetting, 1, cYakmoMaxIterations, 1, 0, 0, 1);
     try
-      yakmo_load_train_data(Yakmo, DSLen, cFeatureCount, PPDouble(@YakmoDataset[0]));
+      yakmo_load_train_data(Yakmo, DSLen, cTileDCTSize, PPDouble(@YakmoDataset[0]));
       yakmo_train_on_data(Yakmo, @YakmoClusters[0]);
     finally
       yakmo_destroy(Yakmo);
