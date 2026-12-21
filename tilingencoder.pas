@@ -304,7 +304,6 @@ type
 
     InterframeCorrelationData: TFloatDynArray2;
     InterframeCorrelation: TFloat; // with previous frame
-    InterframeMSE: TFloat; // with previous frame
     InterframeCorrelationEvent: THandle;
     LoadFromImageFinishedEvent: THandle;
 
@@ -2123,40 +2122,27 @@ end;
 
 function TFrame.PrepareInterFrameData: TFloatDynArray2;
 var
-  ftIdx, sy, sx, sxm, ty, tx, sz, di: Integer;
+  py, px, pxm, sz, di, col, width: Integer;
   rr, gg, bb: Integer;
-  lll, aaa, bbb, invSize: TFloat;
-  pat: PInteger;
+  FT: PTile;
 begin
   Result := nil;
-  sz := Encoder.FTileMapSize;
+  sz := Encoder.FTileMapSize * Sqr(cTileWidth);
+  width := Encoder.FTileMapWidth * cTileWidth;
 
   SetLength(Result, cColorCpns, sz);
 
-  invSize := 1 / Sqr(cTileWidth);
   di := 0;
-  for sy := 0 to Encoder.FTileMapHeight - 1 do
-    for sx := 0 to Encoder.FTileMapWidth - 1 do
+  for py := 0 to Encoder.FTileMapHeight * cTileWidth - 1 do
+    for px := 0 to width - 1 do
     begin
-      sxm := IfThen(Odd(sy), Encoder.FTileMapWidth - 1 - sx, sx);
+      pxm := IfThen(Odd(py), width - 1 - px, px);
 
-      ftIdx := sy * Encoder.FTileMapWidth + sxm;
-      pat := PInteger(@FrameTiles[ftIdx]^.GetRGBPixelsPtr^[0, 0]);
+      FT := FrameTiles[(py shr cTileWidthBits) * Encoder.FTileMapWidth + (pxm shr cTileWidthBits)];
+      col := FT^.RGBPixels[py and (cTileWidth - 1), pxm and (cTileWidth - 1)];
 
-      for ty := 0 to cTileWidth - 1 do
-        for tx := 0 to cTileWidth - 1 do
-        begin
-          FromRGB(pat^, rr, gg, bb);
-          Inc(pat);
-          RGBToLAB(rr, gg, bb, lll, aaa, bbb);
-          Result[0, di] += lll;
-          Result[1, di] += aaa;
-          Result[2, di] += bbb;
-        end;
-
-      Result[0, di] *= invSize;
-      Result[1, di] *= invSize;
-      Result[2, di] *= invSize;
+      FromRGB(col, rr, gg, bb);
+      RGBToLAB(rr, gg, bb, Result[0, di], Result[1, di], Result[2, di]);
 
       Inc(di);
     end;
@@ -2186,12 +2172,8 @@ begin
     prevFrameICD := Encoder.FFrames[Index - 1].InterframeCorrelationData;
 
     InterframeCorrelation := -Infinity;
-    InterframeMSE := 0.0;
     for iLAB := 0 to High(InterframeCorrelationData) do
-    begin
       InterframeCorrelation := Max(InterframeCorrelation, Encoder.PearsonCorrelation(prevFrameICD[iLAB], InterframeCorrelationData[iLAB]));
-      InterframeMSE := CompareEuclidean(@prevFrameICD[iLAB, 0], @InterframeCorrelationData[iLAB, 0], Length(prevFrameICD[iLAB]))
-    end;
   end;
 
   // also handle tilemap H/V mirrors
@@ -4880,8 +4862,8 @@ begin
   DitheringYliluoma2MixedColors := 4;
 
   ShotTransMaxSecondsPerKF := 5.0; // maximum seconds between keyframes
-  ShotTransMinSecondsPerKF := 1/3; // minimum seconds between keyframes
-  ShotTransCorrelLoThres := 0.75;  // interframe pearson correlation low limit
+  ShotTransMinSecondsPerKF := 0.25; // minimum seconds between keyframes
+  ShotTransCorrelLoThres := 0.75; // interframe pearson correlation low limit
 end;
 
 procedure TTilingEncoder.Test;
