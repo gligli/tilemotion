@@ -121,6 +121,7 @@ type
     UseCount: Cardinal;
     TmpIndex, MergeIndex, KFIndex: Integer;
     PalIdx: Integer;
+    Error: Cardinal;
     Flags: set of (tfActive, tfHasRGBPixels, tfHasPalPixels, tfVMirror_Initial);
   end;
 
@@ -145,6 +146,7 @@ type
     procedure SetRGBPixels(y, x: Integer; value: Integer);
     procedure SetPalPixels(y, x: Integer; value: Byte);
 
+    class procedure Defaults(var ATile: TTile); static;
     class function Array1DNew(x: Integer; ARGBPixels, APalPixels: Boolean): PTileDynArray; static;
     class procedure Array1DDispose(var AArray: PTileDynArray); static;
     class procedure Array1DRealloc(var AArray: PTileDynArray; ANewX: integer); static;
@@ -829,6 +831,13 @@ begin
   GetPalPixelsPtr^[y, x] := value;
 end;
 
+class procedure TTileHelper.Defaults(var ATile: TTile);
+begin
+  ATile.PalIdx := -1;
+  ATile.KFIndex := -1;
+  ATile.Error := High(Cardinal);
+end;
+
 class function TTileHelper.Array1DNew(x: Integer; ARGBPixels, APalPixels: Boolean): PTileDynArray;
 var
   i, size: Integer;
@@ -845,8 +854,7 @@ begin
   begin
     PTile(data)^.HasPalPixels := APalPixels;
     PTile(data)^.HasRGBPixels := ARGBPixels;
-    PTile(data)^.PalIdx := -1;
-    PTile(data)^.KFIndex := -1;
+    Defaults(PTile(data)^);
     Result[i] := PTile(data);
     Inc(data, size);
   end;
@@ -908,8 +916,7 @@ begin
     FillChar(AArray[i]^, size, 0);
     AArray[i]^.HasPalPixels := HasPalPx;
     AArray[i]^.HasRGBPixels := HasRGBPx;
-    AArray[i]^.PalIdx := -1;
-    AArray[i]^.KFIndex := -1;
+    Defaults(AArray[i]^);
     Inc(data, size);
   end;
 end;
@@ -921,8 +928,7 @@ begin
 
   Result^.HasPalPixels := APalPixels;
   Result^.HasRGBPixels := ARGBPixels;
-  Result^.PalIdx := -1;
-  Result^.KFIndex := -1;
+  Defaults(Result^);
 
   if APalPixels then
     FillByte(Result^.GetPalPixelsPtr^[0, 0], sqr(cTileWidth), 0);
@@ -1089,6 +1095,7 @@ begin
   UseCount := ATile.UseCount;
   TmpIndex := ATile.TmpIndex;
   PalIdx := ATile.PalIdx;
+  Error := ATile.Error;
   MergeIndex := ATile.MergeIndex;
   KFIndex := ATile.KFIndex;
   Active := ATile.Active;
@@ -1120,7 +1127,7 @@ var
 
     for ty := 0 to cTileWidth - 1 do
       for tx := 0 to cTileWidth - 1 do
-        CpnPixels[0, ty, tx] *= 0.25;
+        CpnPixels[0, ty, tx] *= 0.125;
 
     Encoder.ComputeCpnPixelsPsyVisFeaturesDouble(CpnPixels, Encoder.DitheringMode, cColorCpns, @YakmoDataset[dsIdx, 0]);
   end;
@@ -2513,10 +2520,10 @@ begin
 
   ProgressRedraw(3, 'OptimizePalettes');
 
-  //for iKF := 0 to High(FKeyFrames) do
-  //  FKeyFrames[iKF].MakeShadowPalettes;
-  //
-  //ProgressRedraw(4, 'MakeShadowPalettes');
+  for iKF := 0 to High(FKeyFrames) do
+    FKeyFrames[iKF].MakeShadowPalettes;
+
+  ProgressRedraw(4, 'MakeShadowPalettes');
 end;
 
 procedure TTilingEncoder.Dither;
@@ -2525,10 +2532,13 @@ procedure TTilingEncoder.Dither;
   var
     Frame: TFrame absolute AData;
     sy, sx: Integer;
-    HMirror, VMirror: Boolean;
+    bestPal, palIdx: Integer;
+    v, best: Cardinal;
+    iShadow, HMirror, VMirror: Boolean;
     KF: TKeyFrame;
     TMI: PTileMapItem;
     Tile: PTile;
+    PlainDCT, DCT: TDCT;
   begin
     Tile := Frame.FrameTiles[AIndex];
 
@@ -2536,8 +2546,29 @@ procedure TTilingEncoder.Dither;
     DivMod(AIndex, FTileMapWidth, sy, sx);
     TMI := @Frame.TileMap[sy, sx];
 
-    DitherTile(Tile^, KF.Palettes[TMI^.PalIdx].MixingPlan);
-    Tile^.PalIdx := TMI^.PalIdx;
+    ComputeTilePsyVisFeatures(Tile^, pvsPSNRHVS, False, False, False, False, cColorCpns, nil, @PlainDCT[0]);
+
+    bestPal := -1;
+    best := High(Cardinal);
+    for iShadow := False to True do
+    begin
+      palIdx := Ord(iShadow) * FPaletteCountSetting + TMI^.PalIdx;
+
+      DitherTile(Tile^, KF.Palettes[palIdx].MixingPlan);
+      ComputeTilePsyVisFeatures(Tile^, pvsPSNRHVS, True, False, False, False, cColorCpns, KF.Palettes[palIdx].PaletteRGB, @DCT[0]);
+
+      v := CompareEuclideanDCTPtr_asm(@PlainDCT[0], @DCT[0]);
+
+      if v < best then
+      begin
+        best := v;
+        bestPal := palIdx;
+      end;
+    end;
+
+    DitherTile(Tile^, KF.Palettes[bestPal].MixingPlan);
+    Tile^.PalIdx := bestPal;
+    Tile^.Error := best;
 
     GetTileHVMirrorHeuristics(Tile^, True, HMirror, VMirror);
 
