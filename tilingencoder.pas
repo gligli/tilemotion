@@ -338,7 +338,6 @@ type
 
     procedure PredictTileMotion(ARadius, ABackBufferOffset, ADY, ADX: Integer; ATMI: PTileMapItem; const ADCT: TDCT;
       const ADCTs: TDCTDynArray2; const APenaltyLUT: TCardinalDynArray);
-    procedure PredictTileIntra(ADY, ADX: Integer; ATMI: PTileMapItem; const ADCT: TDCT; const ADCTs: TDCTDynArray2);
 
     // processes
 
@@ -1906,64 +1905,6 @@ begin
   end;
 end;
 
-procedure TFrame.PredictTileIntra(ADY, ADX: Integer; ATMI: PTileMapItem; const ADCT: TDCT; const ADCTs: TDCTDynArray2);
-var
-  iPal, oy, ox, oymn, oymx, oxmn, oxmx, yx, bestPal, bestX, bestY: Integer;
-  bestErr: Cardinal;
-  PSNRAcc: TFloat;
-  PSNRIdx, PSNRCnt, err: Cardinal;
-  PrevDCTPtr: PDCTScalar;
-begin
-  GetPredictExtents(High(ShortInt), ADY, ADX, oxmn, oxmx, oymn, oymx);
-
-  bestPal := -1;
-  bestErr := High(Cardinal);
-  bestY := MaxInt;
-  bestX := MaxInt;
-
-  PSNRAcc := 0;
-  PSNRIdx := 1;
-  PSNRCnt := 0;
-  for iPal := 0 to High(PKeyFrame.Palettes) do
-    for oy := oymn to oymx do
-    begin
-      if InRange(oy - ADY, -cTileWidth, cTileWidth - 1) then
-        Continue;
-
-      yx := oy * (Encoder.FScreenWidth - cTileWidth + 1) + oxmn;
-      for ox := oxmn to oxmx do
-      begin
-        if not InRange(ox - ADX, -cTileWidth, cTileWidth - 1) then
-        begin
-          PrevDCTPtr := ADCTs[iPal, yx];
-
-          err := CompareEuclideanDCTPtr_asm(ADCT, PrevDCTPtr);
-
-          if err < bestErr then
-          begin
-            bestErr := err;
-            bestY := oy;
-            bestX := ox;
-            bestPal := iPal;
-
-            PSNRAcc += EuclideanToPSNR(err) * PSNRIdx;
-            Inc(PSNRCnt, PSNRIdx);
-            Inc(PSNRIdx);
-          end;
-        end;
-
-        Inc(yx);
-      end;
-    end;
-
-  ATMI^.IsPredicted := True;
-  ATMI^.TileIdx := -1;
-  ATMI^.PalIdx := bestPal;
-  ATMI^.Error := PSNRToEuclidean(PSNRAcc / PSNRCnt);
-  ATMI^.MotionY := bestY - ADY;
-  ATMI^.MotionX := bestX - ADX;
-end;
-
 procedure TFrame.Predict(AMTPool: TMTPool; ARadius, ABackBufferOffset: Integer; ADCTBuffer: TDCTBuffer; AFrameBuffer: TFrameBuffer);
 var
   PenaltyLUT: TCardinalDynArray;
@@ -1971,6 +1912,7 @@ var
   procedure DoXY(AIndex: PtrInt; AData: Pointer);
   var
     dx, dy, sy, sx: Integer;
+    iIsPal: Boolean;
     TMI: PTileMapItem;
     FrameTile: PTile;
     CurCpnPixels: TCpnPixels;
@@ -1981,18 +1923,14 @@ var
     TMI := @TileMap[sy, sx];
     FrameTile := FrameTiles[AIndex];
 
-    Encoder.ConvertToCpnPixels(FrameTile^, True, False, FrameTile^.VMirror_Initial, False, PKeyFrame.Palettes[FrameTile^.PalIdx].PaletteRGB, CurCpnPixels);
-    Encoder.ComputeCpnPixelsPsyVisFeatures(CurCpnPixels, pvsPSNRHVS, cColorCpns, @CurDCT[0]);
-
     dx := sx shl cTileWidthBits;
     dy := sy shl cTileWidthBits;
 
-    if ABackBufferOffset = 0 then
+    for iIsPal := False to True do
     begin
-      PredictTileIntra(dy, dx, TMI, CurDCT, ADCTBuffer.GetBuffer)
-    end
-    else
-    begin
+      Encoder.ConvertToCpnPixels(FrameTile^, iIsPal, False, FrameTile^.VMirror_Initial, False, PKeyFrame.Palettes[FrameTile^.PalIdx].PaletteRGB, CurCpnPixels);
+      Encoder.ComputeCpnPixelsPsyVisFeatures(CurCpnPixels, pvsPSNRHVS, cColorCpns, @CurDCT[0]);
+
       PredictTileMotion(ARadius, ABackBufferOffset, dy, dx, TMI, CurDCT, ADCTBuffer.GetBuffer(-ABackBufferOffset), PenaltyLUT);
     end;
   end;
@@ -2233,6 +2171,7 @@ var
   var
     sx, sy, dsIdx: Integer;
     err: Cardinal;
+    iIsPal: Boolean;
 
     FrameTile: PTile;
     TMI: PTileMapItem;
@@ -2246,18 +2185,21 @@ var
 
     FrameTile := FrameTiles[AIndex];
 
-    Encoder.ConvertToCpnPixels(FrameTile^, True, False, False, False, PKeyFrame.Palettes[FrameTile^.PalIdx].PaletteRGB, CpnPixels);
-    Encoder.ComputeCpnPixelsPsyVisFeatures(CpnPixels, pvsPSNRHVS, cColorCpns, @FTDCT[0]);
-
-    dsIdx := ann_kdtree_short_search(DS^.ANN, @FTDCT[0], 0, @err);
-
-    if InRange(dsIdx, 0, DS^.KNNSize - 1) then
+    for iIsPal := False to True do
     begin
-      TMI^.TileIdx := (dsIdx shr 1) div Encoder.PaletteCount;
-      TMI^.PalIdx := (dsIdx shr 1) mod Encoder.PaletteCount;
-      TMI^.VMirror := FrameTile^.VMirror_Initial xor ((dsIdx and 1) <> 0);
-      TMI^.Error := err;
-      TMI^.IsPredicted := False;
+      Encoder.ConvertToCpnPixels(FrameTile^, iIsPal, False, False, False, PKeyFrame.Palettes[FrameTile^.PalIdx].PaletteRGB, CpnPixels);
+      Encoder.ComputeCpnPixelsPsyVisFeatures(CpnPixels, pvsPSNRHVS, cColorCpns, @FTDCT[0]);
+
+      dsIdx := ann_kdtree_short_search(DS^.ANN, @FTDCT[0], 0, @err);
+
+      if InRange(dsIdx, 0, DS^.KNNSize - 1) and (err <= TMI^.Error) then
+      begin
+        TMI^.TileIdx := (dsIdx shr 1) div Encoder.PaletteCount;
+        TMI^.PalIdx := (dsIdx shr 1) mod Encoder.PaletteCount;
+        TMI^.VMirror := FrameTile^.VMirror_Initial xor ((dsIdx and 1) <> 0);
+        TMI^.Error := err;
+        TMI^.IsPredicted := False;
+      end;
     end;
   end;
 
