@@ -793,7 +793,6 @@ begin
       for i := 0 to NumAttrs - 1 do
         FillQWord(cl_attr_freq[j, i, 0], ANumModalities, 0);
 
-
     if NumThreads <= 1 then
     begin
       for ipoint := 0 to NumPoints - 1 do

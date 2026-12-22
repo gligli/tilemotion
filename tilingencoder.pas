@@ -1912,8 +1912,7 @@ procedure TFrame.PredictTileIntra(ADY, ADX: Integer; ATMI: PTileMapItem; const A
 var
   iPal, oy, ox, oymn, oymx, oxmn, oxmx, yx, bestPal, bestX, bestY: Integer;
   bestErr: Cardinal;
-  PSNRAcc: TFloat;
-  PSNRIdx, PSNRCnt, err: Cardinal;
+  err: Cardinal;
   PrevDCTPtr: PDCTScalar;
 begin
   GetPredictExtents(High(ShortInt), ADY, ADX, oxmn, oxmx, oymn, oymx);
@@ -1923,9 +1922,6 @@ begin
   bestY := MaxInt;
   bestX := MaxInt;
 
-  PSNRAcc := 0;
-  PSNRIdx := 1;
-  PSNRCnt := 0;
   for iPal := 0 to High(PKeyFrame.Palettes) do
     for oy := oymn to oymx do
     begin
@@ -1947,10 +1943,6 @@ begin
             bestY := oy;
             bestX := ox;
             bestPal := iPal;
-
-            PSNRAcc += EuclideanToPSNR(err) * PSNRIdx;
-            Inc(PSNRCnt, PSNRIdx);
-            Inc(PSNRIdx);
           end;
         end;
 
@@ -1961,7 +1953,7 @@ begin
   ATMI^.IsPredicted := True;
   ATMI^.TileIdx := -1;
   ATMI^.PalIdx := bestPal;
-  ATMI^.Error := PSNRToEuclidean(PSNRAcc / PSNRCnt);
+  ATMI^.Error := bestErr;
   ATMI^.MotionY := bestY - ADY;
   ATMI^.MotionX := bestX - ADX;
 end;
@@ -2712,7 +2704,7 @@ end;
 
 procedure TTilingEncoder.Reduce;
 const
-  cBinCountShift = 2;
+  cBinCountShift = 1;
 var
   startTile, activeBinCount: Integer;
   KMDataset: TByteDynArray2;
@@ -2774,11 +2766,11 @@ var
   end;
 
 var
-  di, FTIdx, iFrm, iLine, iDS, sy, sx, bin, acc, statsAcc, actualTileCount: Integer;
+  di, FTIdx, iFrm, iDS, sy, sx, bin, actualTileCount: Integer;
+  statsAcc, acc: UInt64;
   Frame: TFrame;
   MTPool: TMTPool;
-  statsCounters: array[0 .. Sqr(cTileWidth) - 1, 0 .. cMDPaletteSize - 1] of Integer;
-  binStats: array[0 .. Sqr(cTileWidth) - 1] of Cardinal;
+  binStats: array[0 .. Sqr(cTileWidth) - 1] of UInt64;
 begin
   if Length(FFrames) = 0 then
     Exit;
@@ -2803,7 +2795,7 @@ begin
         begin
           FTIdx := sy * FTileMapWidth + sx;
           Move(Frame.FrameTiles[FTIdx]^.GetPalPixelsPtr^[0, 0], KMDataset[di, 0], SizeOf(TPalPixels));
-          KMWeight[di] := IfThen(Frame.PKeyFrame.StartFrame = Frame.Index, 2, 1) * Frame.TileMap[sy, sx].Error;
+          KMWeight[di] := Frame.TileMap[sy, sx].Error;
           KMBin[di] := (GetTileHighestSameIndexCount(Frame.FrameTiles[FTIdx]^) - 1) shr cBinCountShift;
           Inc(KMBinSize[KMBin[di]], Ord(KMWeight[di] > 0));
           Inc(di);
@@ -2820,15 +2812,10 @@ begin
   statsAcc := 0;
   for bin := 0 to Sqr(cTileWidth) - 1 do
   begin
-    FillChar(statsCounters, SizeOf(statsCounters), 0);
+    acc := 0;
     for iDS := 0 to High(KMDataset) do
       if KMBin[iDS] = bin then
-        for iLine := 0 to Sqr(cTileWidth) - 1 do
-          Inc(statsCounters[iLine, KMDataset[iDS, iLine]]);
-
-    acc := 0;
-    for iLine := 0 to Sqr(cTileWidth) - 1 do
-      acc += SumInt(statsCounters[iLine]) - MaxIntValue(statsCounters[iLine]);
+        acc += KMWeight[iDS];
 
     binStats[bin] := acc;
     statsAcc += acc;
@@ -5011,7 +4998,6 @@ var
 var
   i, j, k, rng: Integer;
   rr, gg, bb: Byte;
-  seed: Cardinal;
   l, a, b, y, u, v: TFloat;
   DCT: array [0..cTileDCTSize-1] of Double;
   T, T2: PTile;
