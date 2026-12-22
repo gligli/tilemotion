@@ -25,12 +25,7 @@ type
   TByteDynArray3 = array of TByteDynArray2;
   TUInt64DynArray = array of UInt64;
   TUInt64DynArray2 = array of TUInt64DynArray;
-
-  TGMMD = record
-    clust: PInteger;
-    dis: PUInt64;
-    X, centroids: PPByte;
-  end;
+  TUInt64DynArray3 = array of TUInt64DynArray2;
 
   TKmodesRun = packed record
     Labels: TIntegerDynArray;
@@ -47,17 +42,15 @@ type
   private
     membship: TIntegerDynArray;
     X: TByteDynArray2;
+    Weights: TCardinalDynArray;
     centroids: TByteDynArray2;
-    cl_attr_freq: TIntegerDynArray3;
+    cl_attr_freq: TUInt64DynArray3;
     MaxIter, NumClusters, NumThreads, NumAttrs, NumPoints: Integer;
     Log: Integer;
     LogLabel: String;
-    FGMMD: TGMMD;
     FMTPool: TMTPool;
 
-    procedure FinishGMMD;
-
-    function CountClusterMembers(cluster: Integer): Integer;
+    function CountClusterMembers(cluster: Integer): UInt64;
     function GetMaxClusterMembers(out member_count: Integer): Integer;
     function KModesIter(var Seed: Cardinal; out Cost: UInt64): Integer;
     function InitFarthestFirst(InitPoint: Integer): TByteDynArray2;  // negative init_point means randomly chosen
@@ -65,7 +58,7 @@ type
   public
     constructor Create(aNumThreads: Integer = 0; aMaxIter: Integer = -1; aLog: Integer = 1; aLogLabel: String = '');
     destructor Destroy; override;
-    function ComputeKModes(const ADataset: TByteDynArray2; ANumClusters, ANumInit, ANumModalities: Integer; out FinalLabels: TIntegerDynArray; out FinalCentroids: TByteDynArray2): Integer;
+    function ComputeKModes(const ADataset: TByteDynArray2; const AWeights: TCardinalDynArray; ANumClusters, ANumInit, ANumModalities: Integer; out FinalLabels: TIntegerDynArray; out FinalCentroids: TByteDynArray2): Integer;
     // negative n_init means use -n_init as starting point
     // FinalLabels cluster indexes start at 1
   end;
@@ -148,92 +141,19 @@ begin
   Result := CompareValue(PByte(UserParameter)[PInteger(Item1)^], PByte(UserParameter)[PInteger(Item2)^]);
 end;
 
-function GetMaxValueIndex(const arr: TIntegerDynArray): Integer; overload;
+function GetMaxValueIndex(const arr: TUInt64DynArray): Integer; overload;
 var
-  best, ik: Integer;
+  ik: Integer;
+  best: UInt64;
 begin
   Result := -1;
-  best := Low(Integer);
+  best := 0;
   for ik := 0 to High(arr) do
     if arr[ik] > best then
     begin
       best := arr[ik];
       Result := ik;
     end;
-end;
-
-function GetMinValueIndex(const arr: TIntegerDynArray): Integer; overload;
-var
-  best, ik: Integer;
-begin
-  Result := -1;
-  best := High(Integer);
-  for ik := 0 to High(arr) do
-    if arr[ik] < best then
-    begin
-      best := arr[ik];
-      Result := ik;
-    end;
-end;
-
-function GetMinValueIndex(const arr: TByteDynArray): Integer; overload;
-var
-  ik: Integer;
-  best: Byte;
-begin
-  Result := -1;
-  best := High(Byte);
-  for ik := 0 to High(arr) do
-    if arr[ik] < best then
-    begin
-      best := arr[ik];
-      Result := ik;
-    end;
-end;
-
-function GetUniqueRows(const X: TByteDynArray2): TByteDynArray2;
-var
-  i, j, Cnt: Integer;
-begin
-  Result := Copy(X);
-
-  if Length(Result) <= 1 then
-    Exit;
-
-  QuickSort(Result[0], 0, High(Result), SizeOf(TByteDynArray), @CompareLines, Pointer(Length(Result[0])));
-
-  Cnt := Length(Result);
-  for i := High(Result) - 1 downto 0 do
-    if CompareByte(Result[i, 0], Result[i + 1, 0], Length(Result[0])) = 0 then
-    begin
-      for j := i + 1 to Cnt - 2 do
-        Result[j] := Result[j + 1];
-      Dec(Cnt);
-    end;
-  SetLength(Result, Cnt);
-end;
-
-function CountUniqueRows(const X: TByteDynArray2): Integer;
-var
-  i, Cnt: Integer;
-  NumAttrs: Integer;
-  unique: TByteDynArray2;
-begin
-  Result := 0;
-
-  if Length(X) < 1 then
-    Exit;
-
-  NumAttrs := Length(X[0]);
-
-  unique := Copy(X);
-  QuickSort(unique[0], 0, High(unique), SizeOf(TByteDynArray), @CompareLines, Pointer(NumAttrs));
-
-  Cnt := Length(unique);
-  for i := High(unique) - 1 downto 0 do
-    if CompareByte(unique[i, 0], unique[i + 1, 0], NumAttrs) = 0 then
-      Dec(Cnt);
-  Result := Cnt;
 end;
 
 function MatchingDissim(const a: TByteDynArray; const b: TByteDynArray): UInt64; inline; overload;
@@ -275,15 +195,6 @@ begin
   bestDissim := best;
 end;
 
-//function GetMatchingDissimSum(const a: TByteDynArray2; const b: TByteDynArray; count: Integer): UInt64;
-//var
-//  i: Integer;
-//begin
-//  Result := 0;
-//  for i := 0 to count - 1 do
-//    Result += MatchingDissim(a[i], b);
-//end;
-
 function GetMinMatchingDissim(a: PPByte; b: PByte; rowCount, colCount: Integer; out bestDissim: UInt64): Integer; overload;
 var
   i: Integer;
@@ -317,52 +228,37 @@ asm
   push r10
   push rdx
 
-  sub rsp, 16 * 10
+  sub rsp, 16 * 8
   movdqu oword ptr [rsp],       xmm0
   movdqu oword ptr [rsp + $10], xmm1
   movdqu oword ptr [rsp + $20], xmm2
   movdqu oword ptr [rsp + $30], xmm3
-  movdqu oword ptr [rsp + $40], xmm5
-  movdqu oword ptr [rsp + $50], xmm6
-  movdqu oword ptr [rsp + $60], xmm7
-  movdqu oword ptr [rsp + $70], xmm8
-  movdqu oword ptr [rsp + $80], xmm9
-  movdqu oword ptr [rsp + $90], xmm11
+  movdqu oword ptr [rsp + $40], xmm6
+  movdqu oword ptr [rsp + $50], xmm7
+  movdqu oword ptr [rsp + $60], xmm8
+  movdqu oword ptr [rsp + $70], xmm9
 
-  movdqu xmm6, oword ptr [item_rcx]
-  movdqu xmm7, oword ptr [item_rcx + $10]
-  movdqu xmm8, oword ptr [item_rcx + $20]
-  movdqu xmm9, oword ptr [item_rcx + $30]
+  movdqu xmm6, oword ptr [rcx]
+  movdqu xmm7, oword ptr [rcx + $10]
+  movdqu xmm8, oword ptr [rcx + $20]
+  movdqu xmm9, oword ptr [rcx + $30]
 
-  lea rbx, [list_rdx + 8 * r8]
+  lea rbx, [rdx + 8 * r8]
 
-  lea rax, [list_rdx - 8]
+  lea rax, [rdx - 8]
+
+  xor rdi, rdi
 
   xor r8, r8
   dec r8
 
   loop:
-    mov rcx, qword ptr [list_rdx]
+    mov rcx, qword ptr [rdx]
 
     movdqu xmm0, oword ptr [rcx]
     movdqu xmm1, oword ptr [rcx + $10]
     movdqu xmm2, oword ptr [rcx + $20]
     movdqu xmm3, oword ptr [rcx + $30]
-
-    movdqa xmm11, xmm0
-    psadbw xmm11, xmm6
-
-    movdqa xmm5, xmm1
-    psadbw xmm5, xmm7
-    paddw xmm11, xmm5
-
-    movdqa xmm5, xmm2
-    psadbw xmm5, xmm8
-    paddw xmm11, xmm5
-
-    movdqa xmm5, xmm3
-    psadbw xmm5, xmm9
-    paddw xmm11, xmm5
 
     pcmpeqb xmm0, xmm6
     pcmpeqb xmm1, xmm7
@@ -388,31 +284,29 @@ asm
     ja worst
 
       mov r8, rsi
-      mov rax, list_rdx
+      mov rax, rdx
 
     worst:
 
-    add list_rdx, 8
-    cmp list_rdx, rbx
+    add rdx, 8
+    cmp rdx, rbx
     jne loop
 
   movdqu xmm0, oword ptr [rsp]
   movdqu xmm1, oword ptr [rsp + $10]
   movdqu xmm2, oword ptr [rsp + $20]
   movdqu xmm3, oword ptr [rsp + $30]
-  movdqu xmm5, oword ptr [rsp + $40]
-  movdqu xmm6, oword ptr [rsp + $50]
-  movdqu xmm7, oword ptr [rsp + $60]
-  movdqu xmm8, oword ptr [rsp + $70]
-  movdqu xmm9, oword ptr [rsp + $80]
-  movdqu xmm11, oword ptr [rsp + $90]
-  add rsp, 16 * 10
+  movdqu xmm6, oword ptr [rsp + $40]
+  movdqu xmm7, oword ptr [rsp + $50]
+  movdqu xmm8, oword ptr [rsp + $60]
+  movdqu xmm9, oword ptr [rsp + $70]
+  add rsp, 16 * 8
 
-  mov qword ptr [pbest_r9], r8
+  mov qword ptr [r9], r8
 
   pop rdx
 
-  sub rax, list_rdx
+  sub rax, rdx
   sar rax, 3
 
   pop r10
@@ -435,52 +329,37 @@ asm
   push r9
   push r10
 
-  sub rsp, 16 * 10
+  sub rsp, 16 * 8
   movdqu oword ptr [rsp],       xmm0
   movdqu oword ptr [rsp + $10], xmm1
   movdqu oword ptr [rsp + $20], xmm2
   movdqu oword ptr [rsp + $30], xmm3
-  movdqu oword ptr [rsp + $40], xmm5
-  movdqu oword ptr [rsp + $50], xmm6
-  movdqu oword ptr [rsp + $60], xmm7
-  movdqu oword ptr [rsp + $70], xmm8
-  movdqu oword ptr [rsp + $80], xmm9
-  movdqu oword ptr [rsp + $90], xmm11
+  movdqu oword ptr [rsp + $40], xmm6
+  movdqu oword ptr [rsp + $50], xmm7
+  movdqu oword ptr [rsp + $60], xmm8
+  movdqu oword ptr [rsp + $70], xmm9
 
-  movdqu xmm6, oword ptr [item_rcx]
-  movdqu xmm7, oword ptr [item_rcx + $10]
-  movdqu xmm8, oword ptr [item_rcx + $20]
-  movdqu xmm9, oword ptr [item_rcx + $30]
+  movdqu xmm6, oword ptr [rcx]
+  movdqu xmm7, oword ptr [rcx + $10]
+  movdqu xmm8, oword ptr [rcx + $20]
+  movdqu xmm9, oword ptr [rcx + $30]
 
   mov eax, count
-  lea rbx, [list_rdx + 8 * rax]
+  lea rbx, [rdx + 8 * rax]
+
+  xor rdi, rdi
 
   xor eax, eax
 
   jmp start
 
   loop:
-    mov rcx, qword ptr [list_rdx]
+    mov rcx, qword ptr [rdx]
 
     movdqu xmm0, oword ptr [rcx]
     movdqu xmm1, oword ptr [rcx + $10]
     movdqu xmm2, oword ptr [rcx + $20]
     movdqu xmm3, oword ptr [rcx + $30]
-
-    movdqa xmm11, xmm0
-    psadbw xmm11, xmm6
-
-    movdqa xmm5, xmm1
-    psadbw xmm5, xmm7
-    paddw xmm11, xmm5
-
-    movdqa xmm5, xmm2
-    psadbw xmm5, xmm8
-    paddw xmm11, xmm5
-
-    movdqa xmm5, xmm3
-    psadbw xmm5, xmm9
-    paddw xmm11, xmm5
 
     pcmpeqb xmm0, xmm6
     pcmpeqb xmm1, xmm7
@@ -502,23 +381,23 @@ asm
     not rsi
     popcnt rsi, rsi
 
-    mov rax, qword ptr [mindist_r9]
+    mov rax, qword ptr [r9]
     cmp rsi, rax
     cmovb rax, rsi
-    mov qword ptr [mindist_r9], rax
+    mov qword ptr [r9], rax
 
     used:
 
-    add list_rdx, 8
-    inc used_r8
-    add mindist_r9, 8
+    add rdx, 8
+    inc r8
+    add r9, 8
 
     start:
 
-    cmp list_rdx, rbx
+    cmp rdx, rbx
     je done
 
-    cmp byte ptr [used_r8], 0
+    cmp byte ptr [r8], 0
     jne used
 
     jmp loop
@@ -529,13 +408,11 @@ done:
   movdqu xmm1, oword ptr [rsp + $10]
   movdqu xmm2, oword ptr [rsp + $20]
   movdqu xmm3, oword ptr [rsp + $30]
-  movdqu xmm5, oword ptr [rsp + $40]
-  movdqu xmm6, oword ptr [rsp + $50]
-  movdqu xmm7, oword ptr [rsp + $60]
-  movdqu xmm8, oword ptr [rsp + $70]
-  movdqu xmm9, oword ptr [rsp + $80]
-  movdqu xmm11, oword ptr [rsp + $90]
-  add rsp, 16 * 10
+  movdqu xmm6, oword ptr [rsp + $40]
+  movdqu xmm7, oword ptr [rsp + $50]
+  movdqu xmm8, oword ptr [rsp + $60]
+  movdqu xmm9, oword ptr [rsp + $70]
+  add rsp, 16 * 8
 
   pop r10
   pop r9
@@ -556,17 +433,9 @@ begin
   bestDissim := bd;
 end;
 
-function GetMinMatchingDissim(a: PPByte; b: PByte; rowCount, colCount: Integer; out bestDissim: UInt64): Integer; overload;
-var
-  bd: UInt64;
-begin
-  Result := GetMinMatchingDissim_Asm(b, a, rowCount, @bd);
-  bestDissim := bd;
-end;
-
 {$endif}
 
-function TKModes.CountClusterMembers(cluster: Integer): Integer;
+function TKModes.CountClusterMembers(cluster: Integer): UInt64;
 var
   i: Integer;
   pm: PInteger;
@@ -576,39 +445,29 @@ begin
 
   for i := 0 to High(membship) do
   begin
-    Inc(Result, Ord(pm^ = cluster));
+    if pm^ = cluster then
+      Inc(Result, Weights[i]);
     Inc(pm);
   end;
 end;
 
 function TKModes.GetMaxClusterMembers(out member_count: Integer): Integer;
 var
-  quantum, mc_loc, mc, cluster, i: Integer;
-  pm0, pm1, pm2, pm3: PInteger;
+  mc_loc, mc, cluster, i: Integer;
+  pm: PInteger;
 begin
   Result := 0;
   mc := 0;
-  quantum := Length(membship) shr 2;
 
   for cluster := 0 to NumClusters - 1 do
   begin
     mc_loc := 0;
-    pm0 := @membship[quantum * 0];
-    pm1 := @membship[quantum * 1];
-    pm2 := @membship[quantum * 2];
-    pm3 := @membship[quantum * 3];
-
-    for i := 0 to quantum - 1 do
+    pm := @membship[0];
+    for i := 0 to High(membship) do
     begin
-      Inc(mc_loc, Ord(pm0^ = cluster)); Inc(pm0);
-      Inc(mc_loc, Ord(pm1^ = cluster)); Inc(pm1);
-      Inc(mc_loc, Ord(pm2^ = cluster)); Inc(pm2);
-      Inc(mc_loc, Ord(pm3^ = cluster)); Inc(pm3);
-    end;
-
-    for i := (quantum shl 2) to Length(membship) - 1 do
-    begin
-      Inc(mc_loc, Ord(pm3^ = cluster)); Inc(pm3);
+      if pm^ = cluster then
+        Inc(mc_loc, Weights[i]);
+      Inc(pm);
     end;
 
     if mc_loc >= mc then
@@ -669,7 +528,6 @@ var
       end;
   end;
 {$else}
-
   const
     cBinSize = 262144;
   var
@@ -691,7 +549,6 @@ var
       FMTPool.DoLocalProc(@DoUMD, 0, UMD.NumBins - 1, @UMD);
     end;
   end;
-
 {$endif}
 
 begin
@@ -729,9 +586,11 @@ end;
 
 procedure TKModes.MovePointCat(const point: TByteDynArray; ipoint, to_clust, from_clust: Integer);
 var
-  iattr, curattr, current_attribute_value_freq, current_centroid_value, current_centroid_freq, old_centroid_value: Integer;
-  to_attr_counts, from_attr_counts: TIntegerDynArray;
+  iattr, curattr, current_centroid_value, old_centroid_value: Integer;
+  current_centroid_freq, current_attribute_value_freq, w: UInt64;
+  to_attr_counts, from_attr_counts: TUInt64DynArray;
 begin
+  w := Weights[ipoint];
   membship[ipoint] := to_clust;
 
   for iattr := 0 to High(point) do
@@ -741,7 +600,7 @@ begin
     to_attr_counts := cl_attr_freq[to_clust, iattr];
     from_attr_counts := cl_attr_freq[from_clust, iattr];
 
-    Inc(to_attr_counts[curattr]);
+    Inc(to_attr_counts[curattr], w);
 
     current_attribute_value_freq := to_attr_counts[curattr];
     current_centroid_value := centroids[to_clust, iattr];
@@ -749,7 +608,7 @@ begin
     if current_centroid_freq < current_attribute_value_freq then
       centroids[to_clust, iattr] := curattr;
 
-    Dec(from_attr_counts[curattr]);
+    Dec(from_attr_counts[curattr], w);
 
     old_centroid_value := centroids[from_clust, iattr];
     if old_centroid_value = curattr then
@@ -776,35 +635,23 @@ begin
   FMTPool.Free;
 end;
 
-procedure TKModes.FinishGMMD;
-begin
-  FGMMD.clust := nil;
-  FGMMD.dis := nil;
-  FGMMD.X := nil;
-  FGMMD.centroids := nil;
-end;
-
 function TKModes.KModesIter(var Seed: Cardinal; out Cost: UInt64): Integer;
+var
+  clust: TIntegerDynArray;
+  dis: TUInt64DynArray;
 
   procedure DoGMMD(AIndex: PtrInt; AData: Pointer);
-  var
-    dis: UInt64;
   begin
-    if AIndex < NumPoints then
-    begin
-      FGMMD.clust[AIndex] := GetMinMatchingDissim(FGMMD.centroids, FGMMD.X[AIndex], NumClusters, NumAttrs, dis);
-      if Assigned(FGMMD.dis) then
-        FGMMD.dis[AIndex] := dis;
-    end;
+    clust[AIndex] := GetMinMatchingDissim(centroids, X[AIndex], dis[AIndex]);
   end;
 
 const
   cBinSize = 960;
 var
   ipoint, old_clust, from_clust, rindx, cnt, dummy, i, bin, last: Integer;
+  w: Cardinal;
   cost_acc: UInt64;
-  clust, choices: TIntegerDynArray;
-  dis: TUInt64DynArray;
+  choices: TIntegerDynArray;
 begin
   Result := 0;
   cost_acc := 0;
@@ -812,11 +659,6 @@ begin
   SetLength(choices, NumPoints);
   SetLength(clust, NumPoints);
   SetLength(dis, NumPoints);
-
-  FGMMD.clust := @clust[0];
-  FGMMD.dis := @dis[0];
-  FGMMD.X := PPByte(@X[0]);
-  FGMMD.centroids := PPByte(@centroids[0]);
 
   for bin := 0 to ((NumPoints - 1) div cBinSize + 1) - 1 do
   begin
@@ -834,7 +676,8 @@ begin
 
     for ipoint := bin * cBinSize to last do
     begin
-      Inc(cost_acc, dis[ipoint]);
+      w := Weights[ipoint];
+      Inc(cost_acc, dis[ipoint] * w);
 
       if membship[ipoint] <> clust[ipoint] then
       begin
@@ -864,24 +707,17 @@ begin
     end;
   end;
 
-  FinishGMMD;
-
   Cost := cost_acc;
 end;
 
-function TKModes.ComputeKModes(const ADataset: TByteDynArray2; ANumClusters, ANumInit, ANumModalities: Integer;
-  out FinalLabels: TIntegerDynArray; out FinalCentroids: TByteDynArray2): Integer;
+function TKModes.ComputeKModes(const ADataset: TByteDynArray2; const AWeights: TCardinalDynArray; ANumClusters,
+  ANumInit, ANumModalities: Integer; out FinalLabels: TIntegerDynArray; out FinalCentroids: TByteDynArray2): Integer;
 
   procedure DoGMMD(AIndex: PtrInt; AData: Pointer);
   var
     dis: UInt64;
   begin
-    if AIndex < NumPoints then
-    begin
-      FGMMD.clust[AIndex] := GetMinMatchingDissim(FGMMD.centroids, FGMMD.X[AIndex], NumClusters, NumAttrs, dis);
-      if Assigned(FGMMD.dis) then
-        FGMMD.dis[AIndex] := dis;
-    end;
+    membship[AIndex] := GetMinMatchingDissim(centroids, X[AIndex], dis);
   end;
 
 const
@@ -890,8 +726,8 @@ var
   init: TByteDynArray2;
   all: array of TKmodesRun;
 var
-  i, j, init_no, iattr, ipoint, ik, summemb, itr, bestitr, moves, totalmoves, worsecounter: Integer;
-  best, dis: UInt64;
+  i, j, init_no, iattr, ipoint, ik, itr, bestitr, moves, totalmoves, worsecounter, m: Integer;
+  summemb, w, best, dis: UInt64;
   converged: Boolean;
   prevcost, cost, bestcost: UInt64;
   InvGoldenRatio, GRAcc: Single;
@@ -912,6 +748,14 @@ begin
 
   if MaxIter < 0 then
     MaxIter := MaxInt;
+
+  Weights := AWeights;
+  if not Assigned(Weights) then
+  begin
+    SetLength(Weights, NumPoints);
+    FillDWord(Weights[0], NumPoints, 1);
+  end;
+  Assert(Length(Weights) = Length(X), 'X / Weights length mismatch!');
 
   init := nil;
 
@@ -944,10 +788,10 @@ begin
     else
       centroids := init;
 
-    FillDWord(membship[0], NumPoints, $ffffffff);
+    FillDWord(membship[0], NumPoints, DWORD(-1));
     for j := 0 to NumClusters - 1 do
       for i := 0 to NumAttrs - 1 do
-        FillDWord(cl_attr_freq[j, i, 0], ANumModalities, 0);
+        FillQWord(cl_attr_freq[j, i, 0], ANumModalities, 0);
 
 
     if NumThreads <= 1 then
@@ -957,17 +801,16 @@ begin
     end
     else
     begin
-      FGMMD.clust := @membship[0];
-      FGMMD.dis := nil;
-      FGMMD.X := PPByte(@X[0]);
-      FGMMD.centroids := PPByte(@centroids[0]);
       FMTPool.DoLocalProc(@DoGMMD, 0, NumPoints - 1, nil);
-      FinishGMMD;
     end;
 
     for ipoint := 0 to NumPoints - 1 do
+    begin
+      m := membship[ipoint];
+      w := Weights[ipoint];
       for iattr := 0 to NumAttrs - 1 do
-        Inc(cl_attr_freq[membship[ipoint], iattr, X[ipoint, iattr]]);
+        Inc(cl_attr_freq[m, iattr, X[ipoint, iattr]], w);
+    end;
 
     for ik := 0 to NumClusters - 1  do
     begin
@@ -1003,14 +846,14 @@ begin
 
       moves := KModesIter(Seed, cost);
 
-      converged := cost >= prevcost;
-      if converged and SameValue(cost, prevcost, prevcost div 1000) then
+      converged := cost > prevcost;
+      if converged and SameValue(cost, prevcost, Max(1, prevcost div 1000)) then
       begin
         Inc(worsecounter);
         if worsecounter < CMaxWorseGraces then
           converged := False;
       end;
-      converged := converged  or (moves = 0);
+      converged := converged or (moves = 0);
 
       if cost <= bestcost then
       begin

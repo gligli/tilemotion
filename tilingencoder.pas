@@ -2712,10 +2712,11 @@ end;
 
 procedure TTilingEncoder.Reduce;
 const
-  cBinCountShift = 1;
+  cBinCountShift = 2;
 var
   startTile, activeBinCount: Integer;
   KMDataset: TByteDynArray2;
+  KMWeight: TCardinalDynArray;
   KMCentroids: TByteDynArray3;
   KMBin: TByteDynArray;
   KMBinSize: array[0 .. Sqr(cTileWidth) - 1] of Cardinal;
@@ -2725,6 +2726,7 @@ var
   var
     iDS, binDSIdx: Integer;
     KMBinDataset: TByteDynArray2;
+    KMBinWeight: TCardinalDynArray;
     KMLabels: TIntegerDynArray;
     KModes: TKModes;
   begin
@@ -2732,19 +2734,21 @@ var
       Exit;
 
     SetLength(KMBinDataset, KMBinSize[AIndex]);
+    SetLength(KMBinWeight, KMBinSize[AIndex]);
 
     binDSIdx := 0;
     for iDS := 0 to High(KMDataset) do
-      if KMBin[iDS] = AIndex then
+      if (KMBin[iDS] = AIndex) and (KMWeight[iDS] > 0) then
       begin
         KMBinDataset[binDSIdx] := KMDataset[iDS];
+        KMBinWeight[binDSIdx] := KMWeight[iDS];
         Inc(binDSIdx);
       end;
     Assert(binDSIdx = KMBinSize[AIndex]);
 
     KModes := TKModes.Create((MaxThreadCount - 1) div activeBinCount + 1, -1, 0);
     try
-      KModes.ComputeKModes(KMBinDataset, BinTileCount[AIndex], 1, FPaletteSize, KMLabels, KMCentroids[AIndex]);
+      KModes.ComputeKModes(KMBinDataset, KMBinWeight, BinTileCount[AIndex], 1, FPaletteSize, KMLabels, KMCentroids[AIndex]);
     finally
       KModes.Free;
     end;
@@ -2770,7 +2774,7 @@ var
   end;
 
 var
-  di, iFT, iFrm, iLine, iDS, iDupKFFF, bin, acc, statsAcc, actualTileCount: Integer;
+  di, FTIdx, iFrm, iLine, iDS, sy, sx, bin, acc, statsAcc, actualTileCount: Integer;
   Frame: TFrame;
   MTPool: TMTPool;
   statsCounters: array[0 .. Sqr(cTileWidth) - 1, 0 .. cMDPaletteSize - 1] of Integer;
@@ -2783,7 +2787,8 @@ begin
 
   FillChar(KMBinSize, SizeOf(KMBinSize), 0);
   FillChar(BinTileCount, SizeOf(BinTileCount), 0);
-  SetLength(KMDataset, (Length(FFrames) + Length(FKeyFrames)) * FTileMapSize, cKModesFeatureCount);
+  SetLength(KMDataset, Length(FFrames) * FTileMapSize, cKModesFeatureCount);
+  SetLength(KMWeight, Length(KMDataset));
   SetLength(KMBin, Length(KMDataset));
 
   di := 0;
@@ -2793,12 +2798,14 @@ begin
 
     Frame.AcquireFrameTiles;
     try
-      for iDupKFFF := 0 to Ord(Frame.Index = Frame.PKeyFrame.StartFrame) do
-        for iFT := 0 to FTileMapSize - 1 do
+      for sy := 0 to FTileMapHeight - 1 do
+        for sx := 0 to FTileMapWidth - 1 do
         begin
-          Move(Frame.FrameTiles[iFT]^.GetPalPixelsPtr^[0, 0], KMDataset[di, 0], SizeOf(TPalPixels));
-          KMBin[di] := (GetTileHighestSameIndexCount(Frame.FrameTiles[iFT]^) - 1) shr cBinCountShift;
-          Inc(KMBinSize[KMBin[di]]);
+          FTIdx := sy * FTileMapWidth + sx;
+          Move(Frame.FrameTiles[FTIdx]^.GetPalPixelsPtr^[0, 0], KMDataset[di, 0], SizeOf(TPalPixels));
+          KMWeight[di] := IfThen(Frame.PKeyFrame.StartFrame = Frame.Index, 2, 1) * Frame.TileMap[sy, sx].Error;
+          KMBin[di] := (GetTileHighestSameIndexCount(Frame.FrameTiles[FTIdx]^) - 1) shr cBinCountShift;
+          Inc(KMBinSize[KMBin[di]], Ord(KMWeight[di] > 0));
           Inc(di);
         end;
     finally
@@ -5002,7 +5009,7 @@ var
   end;
 
 var
-  i, j, rng: Integer;
+  i, j, k, rng: Integer;
   rr, gg, bb: Byte;
   seed: Cardinal;
   l, a, b, y, u, v: TFloat;
@@ -5011,6 +5018,7 @@ var
   pool: TMTPool;
   km: TKModes;
   kmds: TByteDynArray2;
+  kmw: TCardinalDynArray;
   kml: TIntegerDynArray;
   kmc: TByteDynArray2;
 begin
@@ -5088,16 +5096,50 @@ begin
     end;
   end;
 
-  seed := CRandomSeed;
-  SetLength(kmds, 1000, cKModesFeatureCount);
-  for j := 0 to High(kmds) do
-    for i := 0 to cKModesFeatureCount - 1 do
-      kmds[j, i] := RandInt(cMDPaletteSize, seed);
+  SetLength(kmds, 10);
+  kmds[0] := [1, 0];
+  kmds[1] := [1, 0];
+  kmds[2] := [1, 0];
+  kmds[3] := [2, 0];
+  kmds[4] := [2, 0];
+  kmds[5] := [2, 1];
+  kmds[6] := [0, 1];
+  kmds[7] := [0, 1];
+  kmds[8] := [0, 1];
+  kmds[9] := [0, 1];
+  SetLength(kmds, 10, cKModesFeatureCount);
 
-  km := TKModes.Create(0, -1, 0);
+  km := TKModes.Create(1, -1, 2);
   try
-    i := km.ComputeKModes(kmds, 50, 1, cMDPaletteSize, kml, kmc);
-    Assert(i = 6, 'TKModes wrong number of iterations');
+    k := km.ComputeKModes(kmds, nil, 3, 0, 3, kml, kmc);
+
+    for i := 0 to High(kml) do
+      Write(kml[i]:2);
+    WriteLn();
+
+    Assert(k = 1, 'TKModes wrong number of iterations');
+  finally
+    km.Free;
+  end;
+
+  SetLength(kmds, 4);
+  SetLength(kmw, 4);
+  kmds[0] := [1, 0]; kmw[0] := 3;
+  kmds[1] := [2, 0]; kmw[1] := 2;
+  kmds[2] := [2, 1]; kmw[2] := 1;
+  kmds[3] := [0, 1]; kmw[3] := 4;
+  SetLength(kmds, 4, cKModesFeatureCount);
+
+  km := TKModes.Create(1, -1, 2);
+  try
+    k := km.ComputeKModes(kmds, kmw, 3, 0, 3, kml, kmc);
+
+    for i := 0 to High(kml) do
+      for j := 1 to kmw[i] do
+        Write(kml[i]:2);
+    WriteLn();
+
+    Assert(k = 1, 'TKModes wrong number of iterations');
   finally
     km.Free;
   end;
