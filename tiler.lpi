@@ -257,6 +257,11 @@
         <Filename Value="kmodes.pas"/>
         <IsPartOfProject Value="True"/>
       </Unit>
+      <Unit>
+        <Filename Value="parallelminibatchkmeans.pas"/>
+        <IsPartOfProject Value="True"/>
+        <UnitName Value="ParallelMiniBatchKMeans"/>
+      </Unit>
     </Units>
   </ProjectOptions>
   <CompilerOptions>
