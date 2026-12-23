@@ -256,7 +256,7 @@ function PosterizeBpc(v, bpc: Byte): Byte; inline;
 function DeltaE2000Sq(const L1, A1, B1, L2, A2, B2: Double): Double;
 function CompareEuclideanDCTPtr(pa, pb: PDCTScalar): Cardinal;
 function CompareEuclideanDCTPtr_asm(pa_rcx, pb_rdx: PDCTScalar): Cardinal; register; assembler;
-function CompareEuclidean(a, b: PFloat; size: Integer): Double; inline;
+function CompareEuclidean(a, b: PDouble; size: Integer): Double; inline;
 function CompareDetailedColorYSH(const Item1,Item2:PDetailedColor):Integer;
 function CompareIntegers(Item1,Item2,UserParameter:Pointer):Integer;
 function CompareDoubles(Item1,Item2,UserParameter:Pointer):Integer;
@@ -398,7 +398,7 @@ end;
 function NanDef(x, def: TFloat): TFloat; inline;
 begin
   Result := x;
-  if IsNan(Result) then
+  if IsNan(Result) or IsInfinite(Result) then
     Result := def;
 end;
 
@@ -938,7 +938,7 @@ loop:
   pop rcx
 end;
 
-function CompareEuclidean(a, b: PFloat; size: Integer): Double;
+function CompareEuclidean(a, b: PDouble; size: Integer): Double;
 var
   i: Integer;
 begin
