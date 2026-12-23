@@ -198,7 +198,7 @@ procedure TMTPool.DoLocalProc(const LocalProc: Pointer; StartIndex, EndIndex: Pt
 var
   StackFrame: Pointer;
 begin
-  if not Assigned(LocalProc) then
+  if not Assigned(LocalProc) or (EndIndex < StartIndex) then
     Exit;
 
   StackFrame := get_caller_frame(get_frame);
@@ -212,10 +212,10 @@ class procedure TMTPool.DoStandaloneLocalProc(const LocalProc: Pointer; StartInd
 var
   Pool: TMTPool;
 begin
-  if not Assigned(LocalProc) then
+  if not Assigned(LocalProc) or (EndIndex < StartIndex) then
     Exit;
 
-  Pool := TMTPool.Create(MaxThreads);
+  Pool := TMTPool.Create(Min(MaxThreads, EndIndex - StartIndex + 1));
   try
     Pool.StartJob(TJobProcedure(LocalProc), StartIndex, EndIndex, Data, get_caller_frame(get_frame));
   finally
