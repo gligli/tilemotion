@@ -391,6 +391,8 @@ type
 
     FCS: TRTLCriticalSection;
     FKeyFramesLeft: Integer;
+    FPredictMotionPSNRMean: Double;
+    FPredictMotionPSNRStdErr: Double;
     FReconstructPSNR: Double;
 
     FGamma: array[0..1] of TFloat;
@@ -1844,19 +1846,19 @@ procedure TFrame.PrepareDCTs(AMTPool: TMTPool; const ADCTs: TDCTDynArray2; const
   begin
     DCTTile := TTile.New(False, True);
     try
-      for iPal := 0 to High(PKeyFrame.Palettes) do
+      yx := AIndex * (Encoder.FScreenWidth - cTileWidth + 1);
+
+      for x := 0 to Encoder.FScreenWidth - cTileWidth do
       begin
-        yx := AIndex * (Encoder.FScreenWidth - cTileWidth + 1);
+        DCTTile^.CopyPalPixels(ABuffer, AIndex, x);
 
-        for x := 0 to Encoder.FScreenWidth - cTileWidth do
+        for iPal := 0 to High(PKeyFrame.Palettes) do
         begin
-          DCTTile^.CopyPalPixels(ABuffer, AIndex, x);
-
           Encoder.ConvertToCpnPixels(DCTTile^, True, False, False, False, PKeyFrame.Palettes[iPal].PaletteRGB, CpnPixels);
-          Encoder.ComputeCpnPixelsPsyVisFeatures(CpnPixels, pvsPSNRHVS, cColorCpns, ADCTs[iPal, yx]);
-
-          Inc(yx);
+          Encoder.ComputeCpnPixelsPsyVisFeatures(CpnPixels, pvsPSNRHVS, cColorCpns, @ADCTs[iPal, yx, 0]);
         end;
+
+        Inc(yx);
       end;
     finally
       TTile.Dispose(DCTTile);
@@ -1893,9 +1895,9 @@ begin
     for oy := state.oymn to state.oymx do
     begin
       yx := oy * (Encoder.FScreenWidth - cTileWidth + 1) + state.oxmn;
-      PrevDCTPtr := ADCTs[iPal, yx];
+      PrevDCTPtr := @ADCTs[iPal, yx, 0];
 
-      CribbleEuclideanDCTPtr(ADCT, PrevDCTPtr, @state, oy, iPal);
+      CribbleEuclideanDCTPtr(@ADCT[0], PrevDCTPtr, @state, oy, iPal);
 
       Inc(state.PenaltyLUT, penLutW);
     end;
@@ -1938,9 +1940,9 @@ begin
       begin
         if not InRange(ox - ADX, -cTileWidth, cTileWidth - 1) then
         begin
-          PrevDCTPtr := ADCTs[iPal, yx];
+          PrevDCTPtr := @ADCTs[iPal, yx, 0];
 
-          err := CompareEuclideanDCTPtr_asm(ADCT, PrevDCTPtr);
+          err := CompareEuclideanDCTPtr_asm(@ADCT[0], PrevDCTPtr);
 
           if err < bestErr then
           begin
@@ -2651,7 +2653,7 @@ end;
 
 procedure TTilingEncoder.PredictMotion;
 var
-  frmIdx, frmRelIdx, iBuf: Integer;
+  frmIdx, frmRelIdx, iBuf, sy, sx: Integer;
   isKFFF: Boolean;
   Frame: TFrame;
   FrameBuffer: TFrameBuffer;
@@ -2698,6 +2700,22 @@ begin
 
       Write(frmIdx + 1:8, ' / ', Length(FFrames):8, #13);
     end;
+
+    FPredictMotionPSNRMean := 0;
+    for frmIdx := 0 to High(FFrames) do
+      for sy := 0 to FTileMapHeight - 1 do
+        for sx := 0 to FTileMapWidth - 1 do
+          FPredictMotionPSNRMean += EuclideanToPSNR(Frame.TileMap[sy, sx].Error);
+    FPredictMotionPSNRMean /= Length(FFrames) * FTileMapSize;
+
+    FPredictMotionPSNRStdErr := 0;
+    for frmIdx := 0 to High(FFrames) do
+      for sy := 0 to FTileMapHeight - 1 do
+        for sx := 0 to FTileMapWidth - 1 do
+          FPredictMotionPSNRStdErr += Sqr(EuclideanToPSNR(Frame.TileMap[sy, sx].Error) - FPredictMotionPSNRMean);
+    FPredictMotionPSNRStdErr := Sqrt(FPredictMotionPSNRStdErr / (Length(FFrames) * FTileMapSize - 1));
+
+    WriteLn(FPredictMotionPSNRMean:12:6, FPredictMotionPSNRStdErr:12:6);
 
     ProgressRedraw(1, 'PredictMotion');
   finally
@@ -2792,12 +2810,13 @@ var
       end;
     end;
 
-    WriteLn('Bin: ', AIndex:2, ' Size: ', KMBinSize[AIndex]:8, ' TileCount: ', BinTileCount[AIndex]:8);
+    WriteLn('Bin: ', AIndex:2, ' Size: ', KMBinSize[AIndex]:12, ' TileCount: ', BinTileCount[AIndex]:8);
   end;
 
 var
-  di, FTIdx, iFrm, iDS, iCentroid, sy, sx, bin, actualTileCount: Integer;
+  di, FTIdx, iFrm, iDS, iCentroid, sy, sx, bin, actualTileCount, activeDSSize: Integer;
   statsAcc, acc: UInt64;
+  errorThres: Double;
   Frame: TFrame;
   Tile: PTile;
   binStats: array[0 .. Sqr(cTileWidth) - 1] of UInt64;
@@ -2813,6 +2832,9 @@ begin
   SetLength(KMWeight, Length(KMDataset));
   SetLength(KMBin, Length(KMDataset));
 
+  errorThres := PSNRToEuclidean(FPredictMotionPSNRMean + FPredictMotionPSNRStdErr);
+
+  activeDSSize := 0;
   di := 0;
   for iFrm := 0 to High(FFrames) do
   begin
@@ -2825,9 +2847,10 @@ begin
         begin
           FTIdx := sy * FTileMapWidth + sx;
           Move(Frame.FrameTiles[FTIdx]^.GetPalPixelsPtr^[0, 0], KMDataset[di, 0], SizeOf(TPalPixels));
-          KMWeight[di] := Floor(Sqrt(Frame.TileMap[sy, sx].Error / cTileDCTSize));
+          KMWeight[di] := Floor(Sqrt(Frame.TileMap[sy, sx].Error / errorThres));
           KMBin[di] := (GetTileHighestSameIndexCount(Frame.FrameTiles[FTIdx]^) - 1) shr cBinCountShift;
           Inc(KMBinSize[KMBin[di]], Ord(KMWeight[di] > 0));
+          Inc(activeDSSize, Ord(KMWeight[di] > 0));
           Inc(di);
         end;
     finally
@@ -2861,6 +2884,8 @@ begin
     end;
 
   ProgressRedraw(1, 'BuildDataset');
+
+  WriteLn('Bin: ', activeBinCount:2, ' Size: ', activeDSSize:12, ' TileCount: ', actualTileCount:8, ' (all)');
 
   yakmo_set_num_threads((MaxThreadCount - 1) div activeBinCount + 1);
   SetLength(KMBinCentroidDSIdx, Sqr(cTileWidth));
