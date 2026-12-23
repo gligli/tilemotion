@@ -2737,34 +2737,62 @@ var
   KMBinSize: array[0 .. Sqr(cTileWidth) - 1] of Cardinal;
   BinTileCount: array[0 .. Sqr(cTileWidth) - 1] of Cardinal;
 
-  procedure DoKModes(AIndex: PtrInt; AData: Pointer);
+  procedure DoKModes(ABin: Integer);
   var
-    iDS, iCentroid, iBinDS, iPx, iModa: Integer;
-    bestDist, dist: Double;
     BinDataset: TDoubleDynArray2;
-    BinWeight: TCardinalDynArray;
-    BinLabels: TIntegerDynArray;
     BinDSIdx: TIntegerDynArray;
     BinCentroids: TDoubleDynArray2;
+
+    procedure DoCentroids(AIndex: PtrInt; AData: Pointer);
+    var
+      iLine, iBinDS, bestBinDSIdx: Integer;
+      bestDist, dist: Double;
+      pLine: PDouble;
+    begin
+      pLine := @BinCentroids[AIndex, 0];
+      for iLine := 0 to Sqr(cTileWidth) * FPaletteSize - 1 do
+        pLine[iLine] := NanDef(pLine[iLine], 0.0);
+
+      bestDist := Infinity;
+      bestBinDSIdx := -1;
+      for iBinDS := 0 to KMBinSize[ABin] - 1 do
+      begin
+        dist := CompareEuclidean(pLine, @BinDataset[iBinDS, 0], Sqr(cTileWidth) * FPaletteSize);
+        if dist < bestDist then
+        begin
+          bestDist := dist;
+          bestBinDSIdx := iBinDS;
+        end;
+      end;
+
+      KMBinCentroidDSIdx[ABin, AIndex] := BinDSIdx[bestBinDSIdx];
+    end;
+
+  var
+    iBinDS, iDS, iPx, iModa: Integer;
     Yakmo: PYakmo;
     CpnPixels: TCpnPixels;
+    BinWeight: TCardinalDynArray;
+    BinLabels: TIntegerDynArray;
 
     pLut: PSingle;
     pDCT: PDouble;
   begin
-    if KMBinSize[AIndex] = 0 then
+    if (KMBinSize[ABin] = 0) or (BinTileCount[ABin] = 0) then
       Exit;
 
-    SetLength(BinDataset, KMBinSize[AIndex], Sqr(cTileWidth) * FPaletteSize);
-    SetLength(BinWeight, KMBinSize[AIndex]);
-    SetLength(BinLabels, KMBinSize[AIndex]);
-    SetLength(BinDSIdx, KMBinSize[AIndex]);
-    SetLength(BinCentroids, BinTileCount[AIndex], Sqr(cTileWidth) * FPaletteSize);
-    SetLength(KMBinCentroidDSIdx[AIndex], BinTileCount[AIndex]);
+    Write('Bin: ', ABin:2, ' Size: ', KMBinSize[ABin]:12, ' TileCount: ', BinTileCount[ABin]:8,' ');
+
+    SetLength(BinDataset, KMBinSize[ABin], Sqr(cTileWidth) * FPaletteSize);
+    SetLength(BinWeight, KMBinSize[ABin]);
+    SetLength(BinLabels, KMBinSize[ABin]);
+    SetLength(BinDSIdx, KMBinSize[ABin]);
+    SetLength(BinCentroids, BinTileCount[ABin], Sqr(cTileWidth) * FPaletteSize);
+    SetLength(KMBinCentroidDSIdx[ABin], BinTileCount[ABin]);
 
     iBinDS := 0;
     for iDS := 0 to High(KMDataset) do
-      if (KMBin[iDS] = AIndex) and (KMWeight[iDS] > 0) then
+      if (KMBin[iDS] = ABin) and (KMWeight[iDS] > 0) then
       begin
         for iModa := 0 to FPaletteSize - 1 do
         begin
@@ -2785,36 +2813,34 @@ var
         BinWeight[iBinDS] := KMWeight[iDS];
         Inc(iBinDS);
       end;
-    Assert(iBinDS = KMBinSize[AIndex]);
+    Assert(iBinDS = KMBinSize[ABin]);
 
-    Yakmo := yakmo_create(BinTileCount[AIndex], 1, cYakmoMaxIterations, 1, 0, 0, 0);
-    try
-      yakmo_load_train_data_weighted(Yakmo, Length(BinDataset), Length(BinDataset[0]), PPDouble(@BinDataset[0]), @BinWeight[0]);
-      yakmo_train_on_data(Yakmo, @BinLabels[0]);
-      yakmo_get_centroids(Yakmo, PPDouble(@BinCentroids[0]));
-    finally
-      yakmo_destroy(Yakmo);
-    end;
-
-    for iCentroid := 0 to BinTileCount[AIndex] - 1 do
+    if Length(BinDataset) > Length(BinCentroids) then
     begin
-      bestDist := Infinity;
-      for iBinDS := 0 to KMBinSize[AIndex] - 1 do
-      begin
-        dist := CompareEuclidean(@BinCentroids[iCentroid, 0], @BinDataset[iBinDS, 0], Sqr(cTileWidth) * FPaletteSize);
-        if dist < bestDist then
-        begin
-          bestDist := dist;
-          KMBinCentroidDSIdx[AIndex, iCentroid] := BinDSIdx[iBinDS];
-        end;
+      Yakmo := yakmo_create(BinTileCount[ABin], 1, cYakmoMaxIterations, 1, 0, 0, 1);
+      try
+        yakmo_load_train_data_weighted(Yakmo, Length(BinDataset), Length(BinDataset[0]), PPDouble(@BinDataset[0]), @BinWeight[0]);
+        yakmo_train_on_data(Yakmo, @BinLabels[0]);
+        yakmo_get_centroids(Yakmo, PPDouble(@BinCentroids[0]));
+      finally
+        yakmo_destroy(Yakmo);
       end;
+    end
+    else if Length(BinDataset) = Length(BinCentroids) then
+    begin
+      BinCentroids := BinDataset;
+      WriteLn;
+    end
+    else
+    begin
+      Assert(False);
     end;
 
-    WriteLn('Bin: ', AIndex:2, ' Size: ', KMBinSize[AIndex]:12, ' TileCount: ', BinTileCount[AIndex]:8);
+    TMTPool.DoStandaloneLocalProc(@DoCentroids, 0, BinTileCount[ABin] - 1, MaxThreadCount);
   end;
 
 var
-  di, FTIdx, iFrm, iDS, iCentroid, sy, sx, bin, actualTileCount, activeDSSize: Integer;
+  di, FTIdx, iFrm, iDS, iCentroid, sy, sx, iBin, actualTileCount, activeDSSize: Integer;
   statsAcc, acc: UInt64;
   errorThres: Double;
   Frame: TFrame;
@@ -2863,23 +2889,23 @@ begin
   WriteLn;
 
   statsAcc := 0;
-  for bin := 0 to Sqr(cTileWidth) - 1 do
+  for iBin := 0 to Sqr(cTileWidth) - 1 do
   begin
     acc := 0;
     for iDS := 0 to High(KMDataset) do
-      if KMBin[iDS] = bin then
+      if KMBin[iDS] = iBin then
         acc += KMWeight[iDS];
 
-    binStats[bin] := acc;
+    binStats[iBin] := acc;
     statsAcc += acc;
   end;
   actualTileCount := 0;
   activeBinCount := 0;
-  for bin := 0 to Sqr(cTileWidth) - 1 do
-    if KMBinSize[bin] > 0 then
+  for iBin := 0 to Sqr(cTileWidth) - 1 do
+    if KMBinSize[iBin] > 0 then
     begin
-      BinTileCount[bin] := EnsureRange(binStats[bin] * FGlobalTilingTileCount div statsAcc, 1, KMBinSize[bin]);
-      actualTileCount += BinTileCount[bin];
+      BinTileCount[iBin] := EnsureRange(binStats[iBin] * FGlobalTilingTileCount div statsAcc, 1, KMBinSize[iBin]);
+      actualTileCount += BinTileCount[iBin];
       Inc(activeBinCount);
     end;
 
@@ -2887,9 +2913,10 @@ begin
 
   WriteLn('Bin: ', activeBinCount:2, ' Size: ', activeDSSize:12, ' TileCount: ', actualTileCount:8, ' (all)');
 
-  yakmo_set_num_threads((MaxThreadCount - 1) div activeBinCount + 1);
+  yakmo_set_num_threads(MaxThreadCount);
   SetLength(KMBinCentroidDSIdx, Sqr(cTileWidth));
-  TMTPool.DoStandaloneLocalProc(@DoKModes, 0, Sqr(cTileWidth) - 1, MaxThreadCount);
+  for iBin := 0 to Sqr(cTileWidth) - 1 do
+    DoKModes(iBin);
 
   ProgressRedraw(2, 'Reduce');
 
@@ -2897,19 +2924,19 @@ begin
   FTiles := TTile.Array1DNew(actualTileCount, True, True);
 
   startTile := 0;
-  for bin := 0 to Sqr(cTileWidth) - 1 do
+  for iBin := 0 to Sqr(cTileWidth) - 1 do
   begin
-    for iCentroid := 0 to High(KMBinCentroidDSIdx[bin]) do
+    for iCentroid := 0 to High(KMBinCentroidDSIdx[iBin]) do
     begin
       Tile := FTiles[startTile + iCentroid];
 
       Tile^.Active := True;
       Tile^.UseCount := 1;
 
-      Move(KMDataset[KMBinCentroidDSIdx[bin, iCentroid], 0], Tile^.GetPalPixelsPtr^[0, 0], SizeOf(TPalPixels));
+      Move(KMDataset[KMBinCentroidDSIdx[iBin, iCentroid], 0], Tile^.GetPalPixelsPtr^[0, 0], SizeOf(TPalPixels));
     end;
 
-    startTile += Length(KMBinCentroidDSIdx[bin]);
+    startTile += Length(KMBinCentroidDSIdx[iBin]);
   end;
 
   ProgressRedraw(3, 'BuildTiles');
