@@ -2701,18 +2701,24 @@ begin
       Write(frmIdx + 1:8, ' / ', Length(FFrames):8, #13);
     end;
 
-    FPredictMotionPSNRMean := 0;
+    FPredictMotionPSNRMean := 0.0;
     for frmIdx := 0 to High(FFrames) do
+    begin
+      Frame := FFrames[frmIdx];
       for sy := 0 to FTileMapHeight - 1 do
         for sx := 0 to FTileMapWidth - 1 do
           FPredictMotionPSNRMean += EuclideanToPSNR(Frame.TileMap[sy, sx].Error);
+    end;
     FPredictMotionPSNRMean /= Length(FFrames) * FTileMapSize;
 
-    FPredictMotionPSNRStdErr := 0;
+    FPredictMotionPSNRStdErr := 0.0;
     for frmIdx := 0 to High(FFrames) do
+    begin
+      Frame := FFrames[frmIdx];
       for sy := 0 to FTileMapHeight - 1 do
         for sx := 0 to FTileMapWidth - 1 do
           FPredictMotionPSNRStdErr += Sqr(EuclideanToPSNR(Frame.TileMap[sy, sx].Error) - FPredictMotionPSNRMean);
+    end;
     FPredictMotionPSNRStdErr := Sqrt(FPredictMotionPSNRStdErr / (Length(FFrames) * FTileMapSize - 1));
 
     WriteLn(FPredictMotionPSNRMean:12:6, FPredictMotionPSNRStdErr:12:6);
