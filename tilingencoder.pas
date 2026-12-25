@@ -318,8 +318,6 @@ type
     IntraReducedTiles: PTileDynArray;
     IntraReducedTileIndexes: TIntegerDynArray2;
 
-    PSNRMasks: TCardinalDynArray;
-
     constructor Create(AParent: TTilingEncoder; AIndex: Integer);
     destructor Destroy; override;
 
@@ -400,7 +398,6 @@ type
     FDCTLut:array[TPsyVisMode, 0..cUnrolledDCTSize - 1] of TFloat;
     FInvDCTLutDouble:array[TPsyVisMode, 0..cUnrolledDCTSize - 1] of Double;
     FDCTSnake: array[0 .. cTileDCTSize - 1] of Integer;
-    FPSNRHVSMCoeff: array[0 .. cTileDCTSize - 1] of TFloat;
 
     FTiles: PTileDynArray;
     FKeyFrames: TKeyFrameArray;
@@ -516,7 +513,8 @@ type
      ColorCpns: Integer; const APalette: TIntegerDynArray; ADCT: PDouble); inline; overload;
     procedure ComputeInvTilePsyVisFeatures(DCT: PDouble; Mode: TPsyVisMode; UseLAB: Boolean; ColorCpns: Integer; var ATile: TTile);
 
-    function GetPSNRHVSMMask(const ACpnPixel: TCpnPixels; ADCT: PDCTScalar): Cardinal;
+    generic procedure WaveletGS<T, PT>(Data: PT; Output: PT; dx, dy, depth: cardinal);
+    generic procedure DeWaveletGS<T, PT>(wl: PT; pic: PT; dx, dy, depth: longint);
 
     // Dithering algorithms ported from http://bisqwit.iki.fi/story/howto/dither/jy/
 
@@ -2215,7 +2213,6 @@ begin
 
   // also handle tilemap H/V mirrors
 
-  SetLength(PSNRMasks, Encoder.FTileMapSize);
   for yx := 0 to Encoder.FTileMapSize - 1 do
   begin
     Tile := FrameTiles[yx];
@@ -2234,8 +2231,6 @@ begin
 
     Encoder.ConvertToCpnPixels(Tile^, False, False, False, False, nil, CpnPixels);
     Encoder.ComputeCpnPixelsPsyVisFeatures(CpnPixels, pvsPSNRHVS, cColorCpns, @PlainDCT[0]);
-
-    PSNRMasks[yx] := Encoder.GetPSNRHVSMMask(CpnPixels, @PlainDCT[0]);
   end;
 
   // compress frame tiles to save memory
@@ -2309,8 +2304,6 @@ procedure TTilingEncoder.InitLuts;
 var
   pvm: TPsyVisMode;
   c, g, i, v, u, y, x: Int64;
-  pSnake: PInteger;
-  pCoeff: PFloat;
 begin
   // gamma
 
@@ -2375,19 +2368,6 @@ begin
   for i := 0 to Sqr(cTileWidth) - 1 do
     for c := 0 to cColorCpns - 1 do
       FDCTSnake[c * Sqr(cTileWidth) + i] := cDCTSnake[i] * cColorCpns + c;
-
-  // PSNRHVS-M Coeffs
-
-  pSnake := @FDCTSnake[0];
-  for c := 0 to cColorCpns - 1 do
-    for v := 0 to cTileWidth - 1 do
-      for u := 0 to cTileWidth - 1 do
-      begin
-        pCoeff := @FPSNRHVSMCoeff[pSnake^];
-        Inc(pSnake);
-
-        pCoeff^ := 1.0 / (cPSNRWeights[c, v, u] * cPSNRMaskSquaredFactor);
-      end;
 end;
 
 function TTilingEncoder.GammaCorrect(lut: Integer; x: Byte): TFloat;
@@ -2777,12 +2757,9 @@ var
   var
     iBinDS, iDS, iPx, iModa: Integer;
     Yakmo: PYakmo;
-    CpnPixels: TCpnPixels;
+    CpnPixels: TCpnPixelsDouble;
     BinWeight: TCardinalDynArray;
     BinLabels: TIntegerDynArray;
-
-    pLut: PSingle;
-    pDCT: PDouble;
   begin
     if (KMBinSize[ABin] = 0) or (BinTileCount[ABin] = 0) then
       Exit;
@@ -2805,14 +2782,7 @@ var
           for iPx := 0 to Sqr(cTileWidth) - 1 do
             CpnPixels[0, iPx shr cTileWidthBits, iPx and (cTileWidth - 1)] := Ord(KMDataset[iDS, iPx] = iModa);
 
-          pLut := @FDCTLut[pvsPSNRHVS, 0];
-          pDCT := @BinDataset[iBinDS, iModa];
-          for iPx := 0 to Sqr(cTileWidth) - 1 do
-          begin
-            pDCT^ := DCTInner_asm(@CpnPixels[0, 0, 0], pLut);
-            Inc(pLut, Sqr(cTileWidth));
-            Inc(pDCT, FPaletteSize);
-          end;
+          specialize WaveletGS<Double, PDouble>(@CpnPixels[0, 0, 0], @BinDataset[iBinDS, iModa * Sqr(cTileWidth)], cTileWidth, cTileWidth, cTileWidthBits - 1);
         end;
 
         BinDSIdx[iBinDS] := iDS;
@@ -3926,82 +3896,198 @@ begin
       ATile.RGBPixels[y, x] := FromCpn(x, y);
 end;
 
-function TTilingEncoder.GetPSNRHVSMMask(const ACpnPixel: TCpnPixels; ADCT: PDCTScalar): Cardinal;
+// from https://lists.freepascal.org/pipermail/fpc-announce/2006-September/000508.html
+generic procedure TTilingEncoder.WaveletGS<T, PT>(Data: PT; Output: PT; dx, dy, depth: cardinal);
 var
-  cpn, x, y, iQuarter, iDCT: Integer;
-  sub: Integer;
-  ret: Single;
-  sMeans, sVars: array[0..3] of Single;
-  sGMean, sGVar, sMask, sMaskD: Single;
-  pDCT: PDCTScalar;
-  pCoeff: PFloat;
+  x, y: longint;
+  offset: cardinal;
+  factor: T;
+  tempX: array[0 .. sqr(cTileWidth) - 1] of T;
+  tempY: array[0 .. sqr(cTileWidth) - 1] of T;
 begin
-  ret := 0;
+  FillChar(tempX[0], SizeOf(tempX), 0);
+  FillChar(tempY[0], SizeOf(tempY), 0);
 
-  for cpn := 0 to cColorCpns - 1 do
+  factor:=(1.0 / sqrt(2.0)); //Normalized Haar
+
+  for y:=0 to dy - 1 do //Transform Rows
   begin
-    sGMean := 0;
-    sGVar := 0;
-    sMask := 0;
-    for iQuarter := 0 to 3 do
+    offset := y * cTileWidth;
+    for x := 0 to (dx div 2) - 1 do
     begin
-      sMeans[iQuarter] := 0;
-      sVars[iQuarter] := 0;
-    end;
-
-    for y := 0 to cTileWidth - 1 do
-      for x := 0 to cTileWidth - 1 do
-      begin
-        sub := ((x and 4) shr 2) + ((y and 4) shr 1);
-        sGMean := sGMean + ACpnPixel[cpn, y, x];
-        sMeans[sub] := sMeans[sub] + ACpnPixel[cpn, y, x];
-      end;
-
-    sGMean := sGMean / Sqr(cTileWidth);
-    for iQuarter := 0 to 3 do
-      sMeans[iQuarter] := sMeans[iQuarter] / (Sqr(cTileWidth) div 4);
-
-    for y := 0 to cTileWidth - 1 do
-      for x := 0 to cTileWidth - 1 do
-      begin
-        sub := ((x and 4) shr 2) + ((y and 4) shr 1);
-        sGVar := sGVar + Sqr(ACpnPixel[cpn, y, x] - sGMean);
-        sVars[sub] := sVars[sub] + Sqr(ACpnPixel[cpn, y, x] - sMeans[sub]);
-      end;
-
-    sGVar := sGVar * (1.0 / (Sqr(cTileWidth) - 1)) * Sqr(cTileWidth);
-    for iQuarter := 0 to 3 do
-      sVars[iQuarter] := sVars[iQuarter] * (1.0 / (Sqr(cTileWidth) div 4 - 1)) * (Sqr(cTileWidth) div 4);
-
-    if sGVar > 0 then
-      sGVar := (sVars[0] + sVars[1] + sVars[2] + sVars[3]) / sGVar;
-
-    pDCT := @ADCT[cpn];
-    for iDCT := 0 to Sqr(cTileWidth) - 1 do
-    begin
-      if iDCT > 0 then
-        sMask := sMask + Sqr(pDCT^) * cPSNRMaskSquaredFactor;
-
-      Inc(pDCT, cColorCpns);
-    end;
-
-    sMask := Sqrt(sMask * sGVar) / (Sqr(cTileWidth) div 2);
-
-    pCoeff := @FPSNRHVSMCoeff[cpn];
-    for iDCT := 0 to Sqr(cTileWidth) - 1 do
-    begin
-      if iDCT > 0 then
-      begin
-        sMaskD := sMask * pCoeff^;
-        ret += Sqr(sMaskD);
-      end;
-
-      Inc(pCoeff, cColorCpns);
+      tempX[x + offset]             := (Data[x * 2 + offset] + Data[(x * 2 + 1) + offset]) * factor; //LOW-PASS
+      tempX[(x + dx div 2) +offset] := (Data[x * 2 + offset] - Data[(x * 2 + 1) + offset]) * factor; //HIGH-PASS
     end;
   end;
 
-  Result := Round(Sqrt(ret));
+  for x := 0 to dx - 1 do //Transform Columns
+    for y := 0 to (dy div 2) - 1 do
+    begin
+      tempY[x +y * cTileWidth]              := (tempX[x +y * 2 * cTileWidth] + tempX[x +(y * 2 + 1) * cTileWidth]) * factor; //LOW-PASS
+      tempY[x +(y + dy div 2) * cTileWidth] := (tempX[x +y * 2 * cTileWidth] - tempX[x +(y * 2 + 1) * cTileWidth]) * factor; //HIGH-PASS
+    end;
+
+  for y := 0 to dy - 1 do
+    Move(tempY[y * cTileWidth], Output[y * cTileWidth], dx * sizeof(T)); //Copy to Wavelet
+
+  if depth>0 then
+    specialize waveletgs<T, PT>(Output, Output, dx div 2, dy div 2, depth - 1); //Repeat for SubDivisionDepth
 end;
+
+generic procedure TTilingEncoder.DeWaveletGS<T, PT>(wl: PT; pic: PT; dx, dy, depth: longint);
+Var x,y : longint;
+    tempX: array[0 .. sqr(cTileWidth) - 1] of T;
+    tempY: array[0 .. sqr(cTileWidth) - 1] of T;
+    offset,offsetm1,offsetp1 : longint;
+    factor : T;
+    dyoff,yhalf,yhalfoff,yhalfoff2,yhalfoff3 : longint;
+BEGIN
+ FillChar(tempX[0], SizeOf(tempX), 0);
+ FillChar(tempY[0], SizeOf(tempY), 0);
+
+ if depth>0 then specialize dewaveletgs<T, PT>(wl,wl,dx div 2,dy div 2,depth-1); //Repeat for SubDivisionDepth
+
+ factor:=(1.0/sqrt(2.0)); //Normalized Haar
+
+ ////
+
+ yhalf:=(dy div 2)-1;
+ dyoff:=(dy div 2)*cTileWidth;
+ yhalfoff:=yhalf*cTileWidth;
+ yhalfoff2:=(yhalf+(dy div 2))*cTileWidth;
+ yhalfoff3:=yhalfoff*2 +cTileWidth;
+
+ if (yhalf>0) then begin //The first and last pixel has to be done "normal"
+  for x:=0 to dx-1 do begin
+   tempy[x]     := (wl[x] + wl[x+dyoff])*factor; //LOW-PASS
+   tempy[x+cTileWidth]:= (wl[x] - wl[x+dyoff])*factor; //HIGH-PASS
+
+   tempy[x +yhalfoff*2]:= (wl[x +yhalfoff] + wl[x +yhalfoff2])*factor; //LOW-PASS
+   tempy[x +yhalfoff3] := (wl[x +yhalfoff] - wl[x +yhalfoff2])*factor; //HIGH-PASS
+  end;
+ end else begin
+  for x:=0 to dx-1 do begin
+   tempy[x]     := (wl[x] + wl[x+dyoff])*factor; //LOW-PASS
+   tempy[x+cTileWidth]:= (wl[x] - wl[x+dyoff])*factor; //HIGH-PASS
+  end;
+ end;
+
+ //
+
+ dyoff:=(dy div 2)*cTileWidth;
+ yhalf:=(dy div 2)-2;
+
+ if (yhalf>=1) then begin                  //More then 2 pixels in the row?
+  //
+  if (dy>=4) then begin                    //DY must be greater then 4 to make the faked algo look good.. else it must be done "normal"
+  //
+   for x:=0 to dx-1 do begin               //Inverse Transform Colums (fake: if (high-pass coefficient=0.0) and (surrounding high-pass coefficients=0.0) then interpolate between surrounding low-pass coefficients)
+    offsetm1:=0;
+    offset:=cTileWidth;
+    offsetp1:=cTileWidth*2;
+
+    for y:=1 to yhalf do begin
+     if (wl[x +offset+dyoff]<>0.0) then begin //!UPDATED
+      tempy[x +offset*2]       := (wl[x +offset] + wl[x +offset+dyoff])*factor; //LOW-PASS
+      tempy[x +offset*2 +cTileWidth] := (wl[x +offset] - wl[x +offset+dyoff])*factor; //HIGH-PASS
+     end else begin //!UPDATED
+      if (wl[x +offsetm1 +dyoff]=0.0) and (wl[x +offsetp1]<>wl[x +offset]) and ((y=yhalf) or (wl[x +offsetp1]<>wl[x +offsetp1 +cTileWidth])) then tempy[x +offset*2]:=(wl[x +offset]*0.8 + wl[x +offsetm1]*0.2)*factor //LOW-PASS
+       else tempy[x +offset*2]:=wl[x +offset]*factor;
+      if (wl[x +offsetp1 +dyoff]=0.0) and (wl[x +offsetm1]<>wl[x +offset]) and ((y=1) or (wl[x +offsetm1]<>wl[x +offsetm1 -cTileWidth])) then tempy[x +offset*2 +cTileWidth]:=(wl[x +offset]*0.8 + wl[x +offsetp1]*0.2)*factor //HIGH-PASS
+       else tempy[x +offset*2 +cTileWidth]:=wl[x +offset]*factor;
+     end;
+
+     inc(offsetm1,cTileWidth);
+     inc(offset,cTileWidth);
+     inc(offsetp1,cTileWidth);
+    end;
+
+   end;
+  //
+  end else //DY<4
+  //
+   for x:=0 to dx-1 do begin
+    offset:=cTileWidth;
+    for y:=1 to yhalf do begin
+     tempy[x +offset*2]      := (wl[x +offset] + wl[x +offset +dyoff])*factor; //LOW-PASS
+     tempy[x +offset*2+cTileWidth] := (wl[x +offset] - wl[x +offset +dyoff])*factor; //HIGH-PASS
+
+     inc(offset,cTileWidth);
+    end;
+   end;
+  //
+ end;
+
+ ////
+
+ offset:=0;
+ yhalf:=(dx div 2)-1;
+ yhalfoff:=(yhalf+dx div 2);
+ yhalfoff2:=yhalf*2+1;
+
+ if (yhalf>0) then begin
+  for y:=0 to dy-1 do begin //The first and last pixel has to be done "normal"
+   tempx[offset]   :=(tempy[offset] + tempy[yhalf+1 +offset])*factor; //LOW-PASS
+   tempx[offset+1] :=(tempy[offset] - tempy[yhalf+1 +offset])*factor; //HIGH-PASS
+
+   tempx[yhalf*2 +offset]   :=(tempy[yhalf +offset] + tempy[yhalfoff +offset])*factor; //LOW-PASS
+   tempx[yhalfoff2 +offset] :=(tempy[yhalf +offset] - tempy[yhalfoff +offset])*factor; //HIGH-PASS
+
+   inc(offset,cTileWidth);
+  end;
+ end else begin
+  for y:=0 to dy-1 do begin //The first and last pixel has to be done "normal"
+   tempx[offset]   :=(tempy[offset] + tempy[yhalf+1 +offset])*factor; //LOW-PASS
+   tempx[offset+1] :=(tempy[offset] - tempy[yhalf+1 +offset])*factor; //HIGH-PASS
+
+   inc(offset,cTileWidth);
+  end;
+ end;
+
+ //
+
+ dyoff:=(dx div 2);
+ yhalf:=(dx div 2)-2;
+
+ if (yhalf>=1) then begin
+
+  if (dx>=4) then begin
+
+   offset:=0;
+   for y:=0 to dy-1 do begin               //Inverse Transform Rows (fake: if (high-pass coefficient=0.0) and (surrounding high-pass coefficients=0.0) then interpolate between surrounding low-pass coefficients)
+    for x:=1 to yhalf do
+     if (tempy[x +dyoff +offset]<>0.0) then begin //!UPDATED
+      tempx[x*2 +offset]   :=(tempy[x +offset] + tempy[x +dyoff +offset])*factor; //LOW-PASS
+      tempx[x*2+1 +offset] :=(tempy[x +offset] - tempy[x +dyoff +offset])*factor; //HIGH-PASS
+     end else begin //!UPDATED
+      if (tempy[x-1+dyoff +offset]=0.0) and (tempy[x+1 +offset]<>tempy[x +offset]) and ((x=yhalf) or (tempy[x+1 +offset]<>tempy[x+2 +offset])) then tempx[x*2 +offset]:=(tempy[x +offset]*0.8 + tempy[x-1 +offset]*0.2)*factor //LOW-PASS
+       else tempx[x*2 +offset]:=tempy[x +offset]*factor;
+      if (tempy[x+1+dyoff +offset]=0.0) and (tempy[x-1 +offset]<>tempy[x +offset]) and ((x=1) or (tempy[x-1 +offset]<>tempy[x-2 +offset])) then tempx[x*2+1 +offset]:=(tempy[x +offset]*0.8 + tempy[x+1 +offset]*0.2)*factor //HIGH-PASS
+       else tempx[x*2+1 +offset]:=tempy[x +offset]*factor;
+     end;
+    inc(offset,cTileWidth);
+   end;
+
+  end else begin //DX<4
+
+   offset:=0;
+   for y:=0 to dy-1 do begin               //Inverse Transform Rows (fake: if (high-pass coefficient=0.0) and (surrounding high-pass coefficients=0.0) then interpolate between surrounding low-pass coefficients)
+    for x:=1 to yhalf do begin
+     tempx[x*2 +offset]   := (tempy[x +offset] + tempy[x +dyoff +offset])*factor; //LOW-PASS
+     tempx[x*2+1 +offset] := (tempy[x +offset] - tempy[x +dyoff +offset])*factor; //HIGH-PASS
+    end;
+    inc(offset,cTileWidth);
+   end;
+
+  end;
+
+ end;
+
+ ////
+
+ for y:=0 to dy-1 do
+  move(tempx[y*cTileWidth],pic[y*cTileWidth],dx*sizeof(T)); //Copy to Pic
+END;
 
 class procedure TTilingEncoder.VMirrorTile(var ATile: TTile; APalOnly: Boolean);
 var

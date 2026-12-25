@@ -9,7 +9,7 @@ uses
   cthreads,
   {$ENDIF}{$ENDIF}
   Interfaces, // this includes the LCL widgetset
-  Forms, main, extern, sysutils, LCLType, Controls, typinfo, tilingencoder, utils, powell, mtpool, mywritejpeg, kmodes,
+  Forms, main, extern, sysutils, LCLType, Controls, typinfo, tilingencoder, utils, powell, mtpool, kmodes,
   ParallelMiniBatchKMeans;
 
 {$R *.res}

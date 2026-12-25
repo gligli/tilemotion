@@ -250,10 +250,6 @@
         <IsPartOfProject Value="True"/>
       </Unit>
       <Unit>
-        <Filename Value="mywritejpeg.pas"/>
-        <IsPartOfProject Value="True"/>
-      </Unit>
-      <Unit>
         <Filename Value="kmodes.pas"/>
         <IsPartOfProject Value="True"/>
       </Unit>
