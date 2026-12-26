@@ -16,27 +16,32 @@ type
   { TParallelMiniBatchKMeans }
 
   TParallelMiniBatchKMeans = class
+  const
+    CDCTVectorSize = cMDPaletteSize * sqr(cTileWidth);
   type
     TFloat = Double;
     TFloatVector = array of TFloat;
-    TDCTVector = array[0 .. cTileDCTSize - 1] of TFloat;
+    TDCTFloatVector = array[0 .. CDCTVectorSize - 1] of TFloat;
+    TDCTVector = array[0 .. CDCTVectorSize - 1] of SmallInt;
+    TDCTVectorDynArray = array of TDCTVector;
   private
-    images: TDCTDynArray;
-    weights: TCardinalDynArray;
-    numberOfCentroids: Integer;
-    miniBatchSize: Integer;
+    FImages: TDCTVectorDynArray;
+    FWeights: TCardinalDynArray;
+    FNumberOfCentroids: Integer;
+    FMiniBatchSize: Integer;
     FClusters: TIntegerDynArray;
-    vX: array of UInt64;
-    FCentroids: TDCTDynArray;
-    miniBatch: TIntegerDynArray;
-    numberOfThreads: Cardinal;
-    mtPool: TMTPool;
-    rngMB: TKRng;
-    verbose: Boolean;
-    function MinimumEuclideanDistance(const v1, v2: TDCT; minDist: Cardinal): Cardinal;
-    function EuclideanDistance(const v1, v2: TDCT): Cardinal;
-    function OptimizedCalculateCentroidFromIndexes(const vectorIndexes: TIntegerDynArray): TDCTVector;
-    function IndexOfClosestCentroid(const point: TDCT): Integer;
+    FVX: array of UInt64;
+    FCentroids: TDCTVectorDynArray;
+    FMiniBatch: TIntegerDynArray;
+    FNumberOfThreads: Cardinal;
+    FMTPool: TMTPool;
+    FRngMB: TKRng;
+    FVerbose: Boolean;
+    FVerboseTag: String;
+    function MinimumEuclideanDistance(const v1, v2: TDCTVector; minDist: Cardinal): Cardinal;
+    function EuclideanDistance(const v1, v2: TDCTVector): Cardinal;
+    function OptimizedCalculateCentroidFromIndexes(const vectorIndexes: TIntegerDynArray): TDCTFloatVector;
+    function IndexOfClosestCentroid(const point: TDCTVector): Integer;
     function ReturnClusterElementsIndexes(const cluster: Integer): TIntegerDynArray;
     function ReturnMiniBatchClusterElementsIndexes(const cluster: Integer; var weightsSum: UInt64): TIntegerDynArray;
     function MeanClusteringError: Double;
@@ -46,64 +51,68 @@ type
     procedure AssignmentStep;
     procedure UpdateStep;
   public
-    constructor Create(const _images: TDCTDynArray; var _weights: TCardinalDynArray;
-      _numberOfCentroids, _miniBatchSize: Integer; _numberOfThreads: Cardinal; _verbose: Boolean);
+    constructor Create(const _images: TDCTVectorDynArray; var _weights: TCardinalDynArray;
+      _numberOfCentroids, _miniBatchSize: Integer; _numberOfThreads: Cardinal; _verbose: Boolean; _verboseTag: String = '');
     destructor Destroy; override;
     procedure Run;
 
+    class function CompareEuclideanDCTPtr_asm(pa_rcx, pb_rdx: PSmallInt): Cardinal; register; assembler; static;
+
+    property MTPool: TMTPool read FMTPool;
     property Clusters: TIntegerDynArray read FClusters;
-    property Centroids: TDCTDynArray read FCentroids;
+    property Centroids: TDCTVectorDynArray read FCentroids;
   end;
 
 implementation
 
-constructor TParallelMiniBatchKMeans.Create(const _images: TDCTDynArray; var _weights: TCardinalDynArray;
-  _numberOfCentroids, _miniBatchSize: Integer; _numberOfThreads: Cardinal; _verbose: Boolean);
+constructor TParallelMiniBatchKMeans.Create(const _images: TDCTVectorDynArray; var _weights: TCardinalDynArray;
+  _numberOfCentroids, _miniBatchSize: Integer; _numberOfThreads: Cardinal; _verbose: Boolean; _verboseTag: String);
 var
   i: Integer;
 begin
-  images := _images;
-  weights := _weights;
-  numberOfCentroids := _numberOfCentroids;
-  miniBatchSize := _miniBatchSize;
-  numberOfThreads := _numberOfThreads;
-  verbose := _verbose;
+  FImages := _images;
+  FWeights := _weights;
+  FNumberOfCentroids := _numberOfCentroids;
+  FMiniBatchSize := _miniBatchSize;
+  FNumberOfThreads := _numberOfThreads;
+  FVerbose := _verbose;
+  FVerboseTag := _verboseTag;
 
-  SetLength(FClusters, Length(images));
+  SetLength(FClusters, Length(FImages));
   for i := 0 to High(FClusters) do
     FClusters[i] := Integer(-1);
 
-  SetLength(vX, numberOfCentroids);
-  for i := 0 to High(vX) do
-    vX[i] := 0;
+  SetLength(FVX, FNumberOfCentroids);
+  for i := 0 to High(FVX) do
+    FVX[i] := 0;
 
-  mtPool := TMTPool.Create(_numberOfThreads);
-  rngMB.init();
+  FMTPool := TMTPool.Create(_numberOfThreads);
+  FRngMB.init();
 end;
 
 destructor TParallelMiniBatchKMeans.Destroy;
 begin
-  mtPool.Free;
+  FMTPool.Free;
 
   inherited Destroy;
 end;
 
-function TParallelMiniBatchKMeans.MinimumEuclideanDistance(const v1, v2: TDCT; minDist: Cardinal): Cardinal;
+function TParallelMiniBatchKMeans.MinimumEuclideanDistance(const v1, v2: TDCTVector; minDist: Cardinal): Cardinal;
 begin
   Result := minDist;
   if QuickTestEuclideanDCTPtr_asm(@v1[0], @v2[0], minDist) then
     Result := CompareEuclideanDCTPtr_asm(@v1[0], @v2[0]);
 end;
 
-function TParallelMiniBatchKMeans.EuclideanDistance(const v1, v2: TDCT): Cardinal;
+function TParallelMiniBatchKMeans.EuclideanDistance(const v1, v2: TDCTVector): Cardinal;
 begin
   Result := CompareEuclideanDCTPtr_asm(@v1[0], @v2[0]);
 end;
 
-function TParallelMiniBatchKMeans.OptimizedCalculateCentroidFromIndexes(const vectorIndexes: TIntegerDynArray): TDCTVector;
+function TParallelMiniBatchKMeans.OptimizedCalculateCentroidFromIndexes(const vectorIndexes: TIntegerDynArray): TDCTFloatVector;
 var
   weightsSum, w: Int64;
-  wmean: TDCTVector;
+  wmean: TDCTFloatVector;
   i, j, vectorIndex: Integer;
   invWeightsSum: TFloat;
 begin
@@ -117,21 +126,21 @@ begin
   begin
     vectorIndex := vectorIndexes[i];
 
-    w := weights[vectorIndex];
+    w := FWeights[vectorIndex];
     weightsSum += w;
 
-    for j := 0 to cTileDCTSize - 1 do
-      wmean[j] := wmean[j] + w * images[vectorIndex][j];
+    for j := 0 to CDCTVectorSize - 1 do
+      wmean[j] := wmean[j] + w * FImages[vectorIndex][j];
   end;
 
   invWeightsSum := 1.0 / weightsSum;
-  for i := 0 to cTileDCTSize - 1 do
+  for i := 0 to CDCTVectorSize - 1 do
     wmean[i] := wmean[i] * invWeightsSum;
 
   Result := wmean;
 end;
 
-function TParallelMiniBatchKMeans.IndexOfClosestCentroid(const point: TDCT): Integer;
+function TParallelMiniBatchKMeans.IndexOfClosestCentroid(const point: TDCTVector): Integer;
 var
   minimumDistance, distanceFromCentroid: Cardinal;
   index: Integer;
@@ -174,17 +183,17 @@ var
   tempArray: TIntegerDynArray;
   i, idx, count: Integer;
 begin
-  SetLength(tempArray, Length(miniBatch));
+  SetLength(tempArray, Length(FMiniBatch));
   count := 0;
   weightsSum := 0;
-  for i := 0 to High(miniBatch) do
+  for i := 0 to High(FMiniBatch) do
   begin
-    idx := miniBatch[i];
+    idx := FMiniBatch[i];
     if FClusters[idx] = cluster then
     begin
       tempArray[count] := idx;
       Inc(count);
-      Inc(weightsSum, weights[idx]);
+      Inc(weightsSum, FWeights[idx]);
     end;
   end;
   SetLength(tempArray, count);
@@ -197,13 +206,13 @@ var
 
   procedure DoImage(Index: PtrInt; Data: Pointer);
   begin
-    imageDists[Index] := EuclideanDistance(images[Index], centroids[FClusters[Index]]);
+    imageDists[Index] := EuclideanDistance(FImages[Index], centroids[FClusters[Index]]);
   end;
 
 begin
-  SetLength(imageDists, Length(images));
+  SetLength(imageDists, Length(FImages));
 
-  mtPool.DoLocalProc(@DoImage, 0, High(images));
+  FMTPool.DoLocalProc(@DoImage, 0, High(FImages));
 
   Result := Mean(imageDists);
 end;
@@ -214,20 +223,20 @@ var
   i, j: UInt64;
   temp: Integer;
 begin
-  SetLength(auxVector, Length(images));
+  SetLength(auxVector, Length(FImages));
   for i := 0 to High(auxVector) do
     auxVector[i] := i;
 
   for i := High(auxVector) downto 1 do
   begin
-    j := rngMB.randInt() mod (i + 1);
+    j := FRngMB.randInt() mod (i + 1);
     temp := auxVector[i];
     auxVector[i] := auxVector[j];
     auxVector[j] := temp;
   end;
 
   SetLength(auxVector, k);
-  miniBatch := auxVector;
+  FMiniBatch := auxVector;
 end;
 
 procedure TParallelMiniBatchKMeans.InitFarthestFirst;
@@ -239,8 +248,8 @@ var
   var
     d: Int64;
   begin
-    d := MinimumEuclideanDistance(images[Index], centroids[lastCentroid], minDistances[Index] div weights[Index]);
-    minDistances[Index] := Min(minDistances[Index], d * weights[Index]);
+    d := MinimumEuclideanDistance(FImages[Index], centroids[lastCentroid], minDistances[Index] div FWeights[Index]);
+    minDistances[Index] := Min(minDistances[Index], d * FWeights[Index]);
   end;
 
 var
@@ -250,21 +259,21 @@ var
   nextCentroidIndex: Integer;
   chosen: TBooleanDynArray;
 begin
-  SetLength(FCentroids, numberOfCentroids);
-  SetLength(minDistances, Length(images));
-  SetLength(chosen, Length(images));
+  SetLength(FCentroids, FNumberOfCentroids);
+  SetLength(minDistances, Length(FImages));
+  SetLength(chosen, Length(FImages));
 
   for i := 0 to High(minDistances) do
-    minDistances[i] := High(Cardinal) * weights[i];
+    minDistances[i] := High(Cardinal) * FWeights[i];
 
   first := 0;
-  centroids[0] := images[first];
+  centroids[0] := FImages[first];
   lastPct := 0;
   lastCentroid := 0;
 
-  for c := 1 to numberOfCentroids - 1 do
+  for c := 1 to FNumberOfCentroids - 1 do
   begin
-    mtPool.DoLocalProc(@DoImage, 0, High(images));
+    FMTPool.DoLocalProc(@DoImage, 0, High(FImages));
 
     farthest := 0;
     nextCentroidIndex := -1;
@@ -278,14 +287,14 @@ begin
       end;
     end;
 
-    centroids[c] := images[nextCentroidIndex];
+    centroids[c] := FImages[nextCentroidIndex];
     chosen[nextCentroidIndex] := True;
     lastCentroid := c;
 
-    pct := Round((c + 1) * 100.0 / numberOfCentroids);
+    pct := Round((c + 1) * 100.0 / FNumberOfCentroids);
     if pct > lastPct then
     begin
-      Write('Init... ', pct:3, '%', #13);
+      Write(FVerboseTag, 'Init... ', pct:3, '%', #13);
       lastPct := pct;
     end;
   end;
@@ -295,11 +304,11 @@ procedure TParallelMiniBatchKMeans.AssignWholeDataset;
 
   procedure DoImg(Index: PtrInt; Data: Pointer);
   begin
-    FClusters[Index] := IndexOfClosestCentroid(images[Index]);
+    FClusters[Index] := IndexOfClosestCentroid(FImages[Index]);
   end;
 
 begin
-  mtPool.DoLocalProc(@DoImg, 0, High(images));
+  FMTPool.DoLocalProc(@DoImg, 0, High(FImages));
 end;
 
 procedure TParallelMiniBatchKMeans.AssignmentStep;
@@ -308,12 +317,12 @@ procedure TParallelMiniBatchKMeans.AssignmentStep;
   var
     targetIdx: Integer;
   begin
-    targetIdx := miniBatch[Index];
-    FClusters[targetIdx] := IndexOfClosestCentroid(images[targetIdx]);
+    targetIdx := FMiniBatch[Index];
+    FClusters[targetIdx] := IndexOfClosestCentroid(FImages[targetIdx]);
   end;
 
 begin
-  mtPool.DoLocalProc(@DoMB, 0, High(miniBatch));
+  FMTPool.DoLocalProc(@DoMB, 0, High(FMiniBatch));
 end;
 
 procedure TParallelMiniBatchKMeans.UpdateStep;
@@ -330,67 +339,133 @@ procedure TParallelMiniBatchKMeans.UpdateStep;
     if batchWSum = 0 then
       Exit;
 
-    vX[Index] := vX[Index] + batchWSum;
-    eta := batchWSum / vX[Index];
+    FVX[Index] := FVX[Index] + batchWSum;
+    eta := batchWSum / FVX[Index];
     batchWMean := OptimizedCalculateCentroidFromIndexes(batchIdxs);
 
-    for j := 0 to cTileDCTSize - 1 do
+    for j := 0 to CDCTVectorSize - 1 do
       centroids[Index][j] := Round((1.0 - eta) * centroids[Index][j] + eta * batchWMean[j]);
   end;
 
 begin
-  mtPool.DoLocalProc(@DoCentroid, 0, High(centroids));
+  FMTPool.DoLocalProc(@DoCentroid, 0, High(centroids));
+end;
+
+class function TParallelMiniBatchKMeans.CompareEuclideanDCTPtr_asm(pa_rcx, pb_rdx: PSmallInt): Cardinal; register;
+  assembler;
+const
+  cUnroll = 32;
+label
+  loop;
+asm
+  push rcx
+  push rdx
+
+  sub rsp, 16 * 5
+  movdqu oword ptr [rsp],       xmm0
+  movdqu oword ptr [rsp + $10], xmm1
+  movdqu oword ptr [rsp + $20], xmm2
+  movdqu oword ptr [rsp + $30], xmm3
+  movdqu oword ptr [rsp + $40], xmm4
+
+  // unrolled by cUnroll
+
+  pxor xmm0, xmm0
+  mov al, (CDCTVectorSize / cUnroll)
+
+loop:
+
+  movdqu xmm1, oword ptr [rcx]
+  movdqu xmm2, oword ptr [rcx + $10]
+  movdqu xmm3, oword ptr [rcx + $20]
+  movdqu xmm4, oword ptr [rcx + $30]
+
+  psubsw xmm1, oword ptr [rdx]
+  psubsw xmm2, oword ptr [rdx + $10]
+  psubsw xmm3, oword ptr [rdx + $20]
+  psubsw xmm4, oword ptr [rdx + $30]
+
+  pmaddwd xmm1, xmm1
+  pmaddwd xmm2, xmm2
+  pmaddwd xmm3, xmm3
+  pmaddwd xmm4, xmm4
+
+  paddd xmm1, xmm2
+  paddd xmm3, xmm4
+
+  paddd xmm1, xmm3
+
+  paddd xmm0, xmm1
+
+  lea rcx, [rcx + $40]
+  lea rdx, [rdx + $40]
+
+  dec al
+  jnz loop
+
+  // end
+
+  phaddd xmm0, xmm0
+  phaddd xmm0, xmm0
+
+  movd eax, xmm0
+
+  movdqu xmm0,  oword ptr [rsp]
+  movdqu xmm1,  oword ptr [rsp + $10]
+  movdqu xmm2,  oword ptr [rsp + $20]
+  movdqu xmm3,  oword ptr [rsp + $30]
+  movdqu xmm4,  oword ptr [rsp + $40]
+  add rsp, 16 * 5
+
+  pop rdx
+  pop rcx
 end;
 
 procedure TParallelMiniBatchKMeans.Run;
 var
   iteration: Integer;
-  delta: Double;
-  errorValue: Double;
-  previousError: Double;
-  wasPositive: Boolean;
+  error, psnrDelta, psnr, previousPSNR: Double;
 begin
   InitFarthestFirst;
   AssignWholeDataset;
 
-  delta := Infinity;
-  previousError := Infinity;
+  psnrDelta := Infinity;
+  previousPSNR := Infinity;
   iteration := 0;
-  wasPositive := False;
 
   while True do
   begin
-    SelectMiniBatch(miniBatchSize);
+    SelectMiniBatch(FMiniBatchSize);
     AssignmentStep;
     UpdateStep;
 
-    errorValue := EuclideanToPSNR(MeanClusteringError);
+    error := MeanClusteringError * (cTileDCTSize / CDCTVectorSize);
+    psnr := EuclideanToPSNR(error);
 
-    if not IsInfinite(delta) and not IsInfinite(previousError) then
-      delta := lerp(delta, errorValue - previousError, 0.05);
+    if not IsInfinite(psnrDelta) and not IsInfinite(previousPSNR) then
+      psnrDelta := lerp(psnrDelta, psnr - previousPSNR, 0.25);
 
-    if IsInfinite(delta) and not IsInfinite(previousError) then
-      delta := errorValue - previousError;
+    if IsInfinite(psnrDelta) and not IsInfinite(previousPSNR) then
+      psnrDelta := psnr - previousPSNR;
 
-    previousError := errorValue;
-    wasPositive := wasPositive or (delta > 0.0);
+    previousPSNR := psnr;
 
     Inc(iteration);
 
-    Write('Iteration: ', iteration:6, ', Error: ', errorValue:12:6, ', Delta: ', delta:12:6, #13);
-    if verbose then
+    Write(FVerboseTag, 'Iteration: ', iteration:4, ' Error: ', psnr:10:6, ' Delta: ', psnrDelta:10:6, #13);
+    if FVerbose then
       WriteLn;
 
-    if (iteration > 100) and wasPositive and (delta < cPSNRPrecision) then
+    if psnrDelta < cPSNRPrecision then
       Break;
   end;
 
   AssignWholeDataset;
 
-  if not verbose then
+  if not FVerbose then
     WriteLn
   else
-    WriteLn('Number of iterations: ', iteration:4);
+    WriteLn(FVerboseTag, 'Number of iterations: ', iteration:4);
 end;
 
 end.
