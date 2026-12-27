@@ -21,7 +21,7 @@ object MainForm: TMainForm
   ParentDoubleBuffered = False
   PopupMenu = pmProcesses
   Position = poScreenCenter
-  LCLVersion = '5.0.1.0'
+  LCLVersion = '5.0.2.0'
   OnCreate = FormCreate
   OnDestroy = FormDestroy
   OnKeyDown = FormKeyDown
@@ -74,7 +74,7 @@ object MainForm: TMainForm
     Anchors = [akLeft, akBottom]
     AutoSize = False
     Caption = 'Gamma'
-    TabOrder = 12
+    TabOrder = 11
     OnChange = UpdateVideo
   end
   object lblCorrel: TLabel
@@ -105,7 +105,7 @@ object MainForm: TMainForm
     Anchors = [akLeft, akBottom]
     AutoSize = False
     MinValue = -1
-    TabOrder = 11
+    TabOrder = 10
     Value = -1
     OnChange = UpdateVideo
   end
@@ -190,7 +190,7 @@ object MainForm: TMainForm
           Left = 8
           Height = 15
           Top = 29
-          Width = 94
+          Width = 93
           Caption = 'Output (GTM file)'
           ParentColor = False
         end
@@ -278,48 +278,6 @@ object MainForm: TMainForm
           Caption = 'Cropping mode'
           ParentColor = False
         end
-        object Label18: TLabel
-          Left = 8
-          Height = 15
-          Top = 184
-          Width = 321
-          Caption = 'Motion prediction (higher -> slower) (radius; frame distance)'
-          ParentColor = False
-        end
-        object cbxMPRadius: TComboBox
-          Left = 346
-          Height = 23
-          Top = 180
-          Width = 64
-          DropDownCount = 20
-          ItemHeight = 15
-          Items.Strings = (
-            '1'
-            '2'
-            '4'
-            '8'
-            '16'
-          )
-          ReadOnly = True
-          TabOrder = 11
-          OnChange = UpdateGUI
-        end
-        object cbxMPMBF: TComboBox
-          Left = 411
-          Height = 23
-          Top = 180
-          Width = 64
-          DropDownCount = 20
-          ItemHeight = 15
-          Items.Strings = (
-            '1'
-            '2'
-          )
-          ReadOnly = True
-          Style = csDropDownList
-          TabOrder = 12
-          OnChange = UpdateGUI
-        end
         object Label14: TLabel
           Left = 8
           Height = 15
@@ -364,7 +322,7 @@ object MainForm: TMainForm
           Left = 8
           Height = 15
           Top = 8
-          Width = 239
+          Width = 240
           Caption = 'Maximum CPU cores used for multithreading'
           ParentColor = False
         end
@@ -420,7 +378,7 @@ object MainForm: TMainForm
           Left = 8
           Height = 15
           Top = 158
-          Width = 160
+          Width = 161
           Caption = 'Yliluoma 2 mixed colors count'
           ParentColor = False
         end
@@ -448,7 +406,7 @@ object MainForm: TMainForm
           Left = 8
           Height = 15
           Top = 8
-          Width = 206
+          Width = 207
           Caption = 'Keyframes length (seconds) (min; max)'
           ParentColor = False
         end
@@ -666,7 +624,7 @@ object MainForm: TMainForm
     Left = 264
     Height = 15
     Top = 12
-    Width = 13
+    Width = 12
     Caption = 'To'
     ParentColor = False
   end
@@ -703,7 +661,7 @@ object MainForm: TMainForm
     Font.Pitch = fpFixed
     Font.Quality = fqDraft
     ParentFont = False
-    TabOrder = 14
+    TabOrder = 13
   end
   object btnPM: TButton
     Left = 80
@@ -726,18 +684,6 @@ object MainForm: TMainForm
     Caption = 'Dithered'
     Checked = True
     State = cbChecked
-    TabOrder = 10
-    OnChange = UpdateVideo
-  end
-  object chkPredicted: TCheckBox
-    Left = 184
-    Height = 19
-    Top = 675
-    Width = 68
-    Anchors = [akLeft, akBottom]
-    Caption = 'Predicted'
-    Checked = True
-    State = cbChecked
     TabOrder = 9
     OnChange = UpdateVideo
   end
@@ -749,7 +695,7 @@ object MainForm: TMainForm
     AllowGrayed = True
     Anchors = [akLeft, akBottom]
     Caption = 'Stretched'
-    TabOrder = 13
+    TabOrder = 12
     OnChange = UpdateVideo
   end
   object IdleTimer: TIdleTimer

@@ -332,20 +332,11 @@ type
     function GetUnpredictedTileCount: Integer;
     procedure ResetTileMap(AKeepPalIdxs, AKeepMirrors: Boolean);
 
-    procedure GetPredictExtents(ARadius, ADY, ADX: Integer; out oxmn, oxmx, oymn, oymx: Integer);
-
-    procedure PredictTileMotion(ARadius, ABackBufferOffset, ADY, ADX: Integer; ATMI: PTileMapItem; const ADCT: TDCT;
-      const ADCTs: TDCTDynArray2; const APenaltyLUT: TCardinalDynArray);
-    procedure PredictTileIntra(ADY, ADX: Integer; ATMI: PTileMapItem; const ADCT: TDCT; const ADCTs: TDCTDynArray2);
-
     // processes
 
     procedure LoadFromImage(AImageWidth, AImageHeight: Integer; AImage: PInteger);
-    procedure PrepareDCTs(AMTPool: TMTPool; const ADCTs: TDCTDynArray2; const ABuffer: TByteDynArray2);
-    procedure Predict(AMTPool: TMTPool;ARadius, ABackBufferOffset: Integer; ADCTBuffer: TDCTBuffer; AFrameBuffer: TFrameBuffer);
-    procedure Reconstruct(AMTPool: TMTPool; AFrameBuffer: TFrameBuffer);
-    procedure PredictedBlit(AMTPool: TMTPool; AFrameBuffer: TFrameBuffer);
-    procedure DirectBlit(AMTPool: TMTPool; const ABuffer: TByteDynArray2);
+    procedure DirectBlit(AMTPool: TMTPool; AFrameBuffer: TFrameBuffer);
+    procedure Reconstruct(AMTPool: TMTPool);
   end;
 
   TFrameArray =  array of TFrame;
@@ -425,8 +416,6 @@ type
     FScaling: Double;
     FPaletteSize: Integer;
     FPaletteCountSetting: Integer;
-    FMotionPredictRadius: Integer;
-    FMotionPredictMaxBufferedFrames: Integer;
     FDitheringMode: TPsyVisMode;
     FDitheringUseThomasKnoll: Boolean;
     FDitheringYliluoma2MixedColors: Integer;
@@ -439,7 +428,6 @@ type
 
     // GUI state variables
 
-    FRenderPredicted: Boolean;
     FRenderFrameIndex: Integer;
     FRenderOuptutFrameIndex: Integer;
     FRenderPage: TRenderPage;
@@ -475,8 +463,6 @@ type
     procedure SetMaxThreadCount(AValue: Integer);
     procedure SetPaletteCountSetting(AValue: Integer);
     procedure SetPaletteSize(AValue: Integer);
-    procedure SetMotionPredictRadius(AValue: Integer);
-    procedure SetMotionPredictMaxBufferedFrames(AValue: Integer);
     procedure SetGlobalTilingQualityBasedTileCount(AValue: Double);
     procedure SetGlobalTilingTileCount(AValue: Integer);
     procedure SetRenderFrameIndex(AValue: Integer);
@@ -485,7 +471,6 @@ type
     procedure SetRenderOutputDithered(AValue: Boolean);
     procedure SetRenderPage(AValue: TRenderPage);
     procedure SetRenderPaletteIndex(AValue: Integer);
-    procedure SetRenderPredicted(AValue: Boolean);
     procedure SetRenderTilePage(AValue: Integer);
     procedure SetRenderUseGamma(AValue: Boolean);
     procedure SetShotTransCorrelLoThres(AValue: Double);
@@ -512,6 +497,8 @@ type
     procedure ComputeTilePsyVisFeaturesDouble(const ATile: TTile; Mode: TPsyVisMode; FromPal, UseLAB, VMirror, HMirror: Boolean;
      ColorCpns: Integer; const APalette: TIntegerDynArray; ADCT: PDouble); inline; overload;
     procedure ComputeInvTilePsyVisFeatures(DCT: PDouble; Mode: TPsyVisMode; UseLAB: Boolean; ColorCpns: Integer; var ATile: TTile);
+
+    procedure ComputePalTilePsyVisFeatures(APalPixels: PByte; AFeatures: PSmallInt);
 
     generic procedure WaveletGS<T, PT>(Data: PT; Output: PT; dx, dy, depth: cardinal);
     generic procedure DeWaveletGS<T, PT>(wl: PT; pic: PT; dx, dy, depth: longint);
@@ -615,8 +602,6 @@ type
     property Scaling: Double read FScaling;
     property PaletteSize: Integer read FPaletteSize write SetPaletteSize;
     property PaletteCountSetting: Integer read FPaletteCountSetting write SetPaletteCountSetting;
-    property MotionPredictRadius: Integer read FMotionPredictRadius write SetMotionPredictRadius;
-    property MotionPredictMaxBufferedFrames: Integer read FMotionPredictMaxBufferedFrames write SetMotionPredictMaxBufferedFrames;
     property DitheringMode: TPsyVisMode read FDitheringMode write FDitheringMode;
     property DitheringUseThomasKnoll: Boolean read FDitheringUseThomasKnoll write FDitheringUseThomasKnoll;
     property DitheringYliluoma2MixedColors: Integer read FDitheringYliluoma2MixedColors write SetDitheringYliluoma2MixedColors;
@@ -631,7 +616,6 @@ type
 
     property RenderPlaying: Boolean read FRenderPlaying write FRenderPlaying;
     property RenderFrameIndex: Integer read FRenderFrameIndex write SetRenderFrameIndex;
-    property RenderPredicted: Boolean read FRenderPredicted write SetRenderPredicted;
     property RenderMirrored: Boolean read FRenderMirrored write SetRenderMirrored;
     property RenderOutputDithered: Boolean read FRenderOutputDithered write SetRenderOutputDithered;
     property RenderUseGamma: Boolean read FRenderUseGamma write SetRenderUseGamma;
@@ -1825,209 +1809,6 @@ begin
       TileMap[sy,sx].Reset(AKeepPalIdxs, AKeepMirrors);
 end;
 
-
-procedure TFrame.GetPredictExtents(ARadius, ADY, ADX: Integer; out oxmn, oxmx, oymn, oymx: Integer);
-begin
-  oymn := Max(0, ADY - ARadius - 1);
-  oymx := Min(Encoder.FScreenHeight - cTileWidth, ADY + ARadius);
-  oxmn := Max(0, ADX - ARadius - 1);
-  oxmx := Min(Encoder.FScreenWidth - cTileWidth, ADX + ARadius);
-end;
-
-procedure TFrame.PrepareDCTs(AMTPool: TMTPool; const ADCTs: TDCTDynArray2; const ABuffer: TByteDynArray2);
-
-  procedure DoDCTs(AIndex: PtrInt; AData: Pointer);
-  var
-    iPal, x, yx: Integer;
-    DCTTile: PTile;
-    CpnPixels: TCpnPixels;
-  begin
-    DCTTile := TTile.New(False, True);
-    try
-      yx := AIndex * (Encoder.FScreenWidth - cTileWidth + 1);
-
-      for x := 0 to Encoder.FScreenWidth - cTileWidth do
-      begin
-        DCTTile^.CopyPalPixels(ABuffer, AIndex, x);
-
-        for iPal := 0 to High(PKeyFrame.Palettes) do
-        begin
-          Encoder.ConvertToCpnPixels(DCTTile^, True, False, False, False, PKeyFrame.Palettes[iPal].PaletteRGB, CpnPixels);
-          Encoder.ComputeCpnPixelsPsyVisFeatures(CpnPixels, pvsPSNRHVS, cColorCpns, @ADCTs[iPal, yx, 0]);
-        end;
-
-        Inc(yx);
-      end;
-    finally
-      TTile.Dispose(DCTTile);
-    end;
-  end;
-
-begin
-  AMTPool.DoLocalProc(@DoDCTs, 0, Encoder.FScreenHeight - cTileWidth);
-end;
-
-procedure TFrame.PredictTileMotion(ARadius, ABackBufferOffset, ADY, ADX: Integer; ATMI: PTileMapItem; const ADCT: TDCT;
-  const ADCTs: TDCTDynArray2; const APenaltyLUT: TCardinalDynArray);
-var
-  iPal, oy, yx, penLutXOff, penLutYOff, penLutW: Integer;
-  state: TDCTCribbleState;
-  PrevDCTPtr: PDCTScalar;
-begin
-  state.Error := High(Cardinal);
-  state.Y := MaxInt;
-  state.X := MaxInt;
-  state.DY := ADY;
-  state.DX := ADX;
-  state.PalIdx := ATMI^.PalIdx;
-
-  GetPredictExtents(ARadius, state.DY, state.DX, state.oxmn, state.oxmx, state.oymn, state.oymx);
-
-  penLutXOff := ARadius + 1;
-  penLutYOff := ARadius + 1;
-  penLutW := penLutXOff shl 1;
-  for iPal := 0 to High(PKeyFrame.Palettes) do
-  begin
-    state.PenaltyLUT := @APenaltyLUT[(penLutYOff + (state.oymn - ADY)) * penLutW + penLutXOff];
-
-    for oy := state.oymn to state.oymx do
-    begin
-      yx := oy * (Encoder.FScreenWidth - cTileWidth + 1) + state.oxmn;
-      PrevDCTPtr := @ADCTs[iPal, yx, 0];
-
-      CribbleEuclideanDCTPtr(@ADCT[0], PrevDCTPtr, @state, oy, iPal);
-
-      Inc(state.PenaltyLUT, penLutW);
-    end;
-  end;
-
-  if state.Error <= ATMI^.Error then
-  begin
-    ATMI^.IsPredicted := True;
-    ATMI^.TileIdx := -1;
-    ATMI^.PalIdx := state.PalIdx;
-    ATMI^.Error := state.Error;
-    ATMI^.MotionY := state.Y - ADY;
-    ATMI^.MotionX := state.X - ADX;
-    ATMI^.MotionBackBufferOffset := ABackBufferOffset;
-  end;
-end;
-
-procedure TFrame.PredictTileIntra(ADY, ADX: Integer; ATMI: PTileMapItem; const ADCT: TDCT; const ADCTs: TDCTDynArray2);
-var
-  iPal, oy, ox, oymn, oymx, oxmn, oxmx, yx, bestPal, bestX, bestY: Integer;
-  bestErr: Cardinal;
-  err: Cardinal;
-  PrevDCTPtr: PDCTScalar;
-begin
-  GetPredictExtents(High(ShortInt), ADY, ADX, oxmn, oxmx, oymn, oymx);
-
-  bestPal := -1;
-  bestErr := High(Cardinal);
-  bestY := MaxInt;
-  bestX := MaxInt;
-
-  for iPal := 0 to High(PKeyFrame.Palettes) do
-    for oy := oymn to oymx do
-    begin
-      if InRange(oy - ADY, -cTileWidth, cTileWidth - 1) then
-        Continue;
-
-      yx := oy * (Encoder.FScreenWidth - cTileWidth + 1) + oxmn;
-      for ox := oxmn to oxmx do
-      begin
-        if not InRange(ox - ADX, -cTileWidth, cTileWidth - 1) then
-        begin
-          PrevDCTPtr := @ADCTs[iPal, yx, 0];
-
-          err := CompareEuclideanDCTPtr_asm(@ADCT[0], PrevDCTPtr);
-
-          if err < bestErr then
-          begin
-            bestErr := err;
-            bestY := oy;
-            bestX := ox;
-            bestPal := iPal;
-          end;
-        end;
-
-        Inc(yx);
-      end;
-    end;
-
-  ATMI^.IsPredicted := True;
-  ATMI^.TileIdx := -1;
-  ATMI^.PalIdx := bestPal;
-  ATMI^.Error := bestErr;
-  ATMI^.MotionY := bestY - ADY;
-  ATMI^.MotionX := bestX - ADX;
-end;
-
-procedure TFrame.Predict(AMTPool: TMTPool; ARadius, ABackBufferOffset: Integer; ADCTBuffer: TDCTBuffer; AFrameBuffer: TFrameBuffer);
-var
-  PenaltyLUT: TCardinalDynArray;
-
-  procedure DoXY(AIndex: PtrInt; AData: Pointer);
-  var
-    dx, dy, sy, sx: Integer;
-    iIsPal: Boolean;
-    TMI: PTileMapItem;
-    FrameTile: PTile;
-    CurCpnPixels: TCpnPixels;
-    CurDCT: TDCT;
-  begin
-    DivMod(AIndex, Encoder.FTileMapWidth, sy, sx);
-
-    TMI := @TileMap[sy, sx];
-    FrameTile := FrameTiles[AIndex];
-
-    dx := sx shl cTileWidthBits;
-    dy := sy shl cTileWidthBits;
-
-    for iIsPal := False to True do
-    begin
-      Encoder.ConvertToCpnPixels(FrameTile^, iIsPal, False, FrameTile^.VMirror_Initial, False, PKeyFrame.Palettes[FrameTile^.PalIdx].PaletteRGB, CurCpnPixels);
-      Encoder.ComputeCpnPixelsPsyVisFeatures(CurCpnPixels, pvsPSNRHVS, cColorCpns, @CurDCT[0]);
-
-      if ABackBufferOffset = 0 then
-      begin
-        PredictTileIntra(dy, dx, TMI, CurDCT, ADCTBuffer.GetBuffer)
-      end
-      else
-      begin
-        PredictTileMotion(ARadius, ABackBufferOffset, dy, dx, TMI, CurDCT, ADCTBuffer.GetBuffer(-ABackBufferOffset), PenaltyLUT);
-      end;
-    end;
-  end;
-
-var
-  x, y, penLutXOff, penLutYOff, penLutW, penLutH: Integer;
-  pPenalty: PCardinal;
-begin
-  Assert(ARadius >= 0);
-  Assert(ABackBufferOffset >= 0);
-
-  if ARadius = 0 then
-    Exit;
-
-  Dec(ARadius);
-
-  penLutXOff := ARadius + 1;
-  penLutYOff := ARadius + 1;
-  penLutW := penLutXOff shl 1;
-  penLutH := penLutYOff shl 1;
-  SetLength(PenaltyLUT, penLutW * penLutH);
-  pPenalty := @PenaltyLUT[0];
-  for y := 0 to penLutH - 1 do
-    for x := 0 to penLutW - 1 do
-    begin
-      pPenalty^ := ApplyMotionPredictionPenalty(x, y, penLutXOff, penLutYOff, ABackBufferOffset);
-      Inc(pPenalty);
-    end;
-
-  AMTPool.DoLocalProc(@DoXY, 0, Encoder.FTileMapSize - 1);
-end;
-
 procedure DoAsyncLoadFromImage(AData : Pointer);
 var
   Frame: TFrame;
@@ -2077,77 +1858,37 @@ begin
   TThread.ExecuteInThread(@DoAsyncLoadFromImage, Self);
 end;
 
-procedure TFrame.PredictedBlit(AMTPool: TMTPool; AFrameBuffer: TFrameBuffer);
+procedure TFrame.DirectBlit(AMTPool: TMTPool; AFrameBuffer: TFrameBuffer);
 
   procedure DoBlit(AIndex: PtrInt; AData: Pointer);
   var
-    sy, sx, dx, dy, ty: Integer;
-    psnrCml: Double;
-    TMI: PTileMapItem;
-    FrontBuf, BackBuf: TByteDynArray2;
+    dx, dy, sx, sy, yx: Integer;
+    FrameTile, PrevTile: PTile;
+    DCT, PrevDCT: TParallelMiniBatchKMeans.TDCTVector;
   begin
-    psnrCml := 0;
+    PrevTile := TTile.New(False, True);
+    try
+      sy := AIndex;
+      dy := sy shl cTileWidthBits;
+      yx := sy * Encoder.FTileMapWidth;
 
-    sy := AIndex;
-    dy := sy shl cTileWidthBits;
-
-    FrontBuf := AFrameBuffer.GetBuffer;
-
-    for sx := 0 to Encoder.FTileMapWidth - 1 do
-    begin
-      dx := sx shl cTileWidthBits;
-
-      TMI := @TileMap[sy, sx];
-
-      if TMI^.IsPredicted then
+      for sx := 0 to Encoder.FTileMapWidth - 1 do
       begin
-        // draw fb (motion predicted tile)
+        dx := sx shl cTileWidthBits;
 
-        BackBuf := AFrameBuffer.GetBuffer(-TMI^.MotionBackBufferOffset);
-        for ty := 0 to cTileWidth - 1 do
-        begin
-          Move(BackBuf[dy + TMI^.MotionY, dx + TMI^.MotionX], FrontBuf[dy, dx], cTileWidth * SizeOf(Byte));
-          Inc(dy);
-        end;
-        Dec(dy, cTileWidth);
-      end
-      else
-      begin
-        // draw fb (pal tile)
+        FrameTile := FrameTiles[yx];
+        FrameTile^.BlitPalPixels(AFrameBuffer.GetBuffer, FrameTile^.VMirror_Initial, False, dy, dx);
+        Encoder.ComputePalTilePsyVisFeatures(PByte(FrameTile^.GetPalPixelsPtr), @DCT[0]);
 
-        Encoder.FTiles[TMI^.TileIdx]^.BlitPalPixels(FrontBuf, TMI^.VMirror, False, dy, dx);
+        PrevTile^.CopyPalPixels(AFrameBuffer.GetBuffer(-1), dy, dx);
+        Encoder.ComputePalTilePsyVisFeatures(PByte(PrevTile^.GetPalPixelsPtr), @PrevDCT[0]);
+
+        TileMap[sy, sx].Error := TParallelMiniBatchKMeans.CompareEuclideanDCTPtr_asm(@DCT[0], @PrevDCT[0]);
+
+        Inc(yx);
       end;
-
-      psnrCml += EuclideanToPSNR(TMI^.Error);
-    end;
-
-    SpinEnter(@PKeyFrame.ReconstructLock);
-    PKeyFrame.ReconstructPSNRCml += psnrCml;
-    SpinLeave(@PKeyFrame.ReconstructLock);
-  end;
-
-begin
-  AMTPool.DoLocalProc(@DoBlit, 0, Encoder.FTileMapHeight - 1);
-end;
-
-procedure TFrame.DirectBlit(AMTPool: TMTPool; const ABuffer: TByteDynArray2);
-
-  procedure DoBlit(AIndex: PtrInt; AData: Pointer);
-  var
-    dx, dy, sx, yx: Integer;
-    FrameTile: PTile;
-  begin
-    dy := AIndex shl cTileWidthBits;
-    yx := AIndex * Encoder.FTileMapWidth;
-
-    for sx := 0 to Encoder.FTileMapWidth - 1 do
-    begin
-      dx := sx shl cTileWidthBits;
-
-      FrameTile := FrameTiles[yx];
-      FrameTile^.BlitPalPixels(ABuffer, FrameTile^.VMirror_Initial, False, dy, dx);
-
-      Inc(yx);
+    finally
+      TTile.Dispose(PrevTile);
     end;
   end;
 
@@ -2250,7 +1991,7 @@ begin
   SetLength(InterframeCorrelationData, 0);
 end;
 
-procedure TFrame.Reconstruct(AMTPool: TMTPool; AFrameBuffer: TFrameBuffer);
+procedure TFrame.Reconstruct(AMTPool: TMTPool);
 var
   DS: PTilingDataset;
 
@@ -2288,6 +2029,10 @@ var
         TMI^.IsPredicted := False;
       end;
     end;
+
+    SpinEnter(@PKeyFrame.ReconstructLock);
+    PKeyFrame.ReconstructPSNRCml += EuclideanToPSNR(TMI^.Error);
+    SpinLeave(@PKeyFrame.ReconstructLock);
   end;
 
 begin
@@ -2633,49 +2378,30 @@ end;
 
 procedure TTilingEncoder.PredictMotion;
 var
-  frmIdx, frmRelIdx, iBuf, sy, sx: Integer;
-  isKFFF: Boolean;
+  frmIdx, sy, sx: Integer;
   Frame: TFrame;
   FrameBuffer: TFrameBuffer;
-  DCTBuffer: TDCTBuffer;
   MTPool: TMTPool;
 begin
-  if (Length(FFrames) = 0) or (FMotionPredictRadius <= 0) then
+  if (Length(FFrames) = 0) then
     Exit;
 
   ProgressRedraw(0, '', esPredict);
 
   MTPool := TMTPool.Create(MaxThreadCount);
-  FrameBuffer := TFrameBuffer.Create(FMotionPredictMaxBufferedFrames + 1, FScreenHeight, FScreenWidth);
-  DCTBuffer := TDCTBuffer.Create(FMotionPredictMaxBufferedFrames, PaletteCount, (FScreenHeight - cTileWidth + 1) * (FScreenWidth - cTileWidth + 1));
+  FrameBuffer := TFrameBuffer.Create(2, FScreenHeight, FScreenWidth);
   try
     for frmIdx := 0 to High(FFrames) do
     begin
       Frame := FFrames[frmIdx];
 
-      isKFFF := Frame.Index = Frame.PKeyFrame.StartFrame;
-      frmRelIdx := Frame.Index - Frame.PKeyFrame.StartFrame;
-
       Frame.AcquireFrameTiles;
       try
-        Frame.DirectBlit(MTPool, FrameBuffer.GetBuffer);
-
-        if isKFFF then
-        begin
-          Frame.PrepareDCTs(MTPool, DCTBuffer.GetBuffer, FrameBuffer.GetBuffer);
-          Frame.Predict(MTPool, FMotionPredictRadius, 0, DCTBuffer, FrameBuffer)
-        end
-        else
-        begin
-          for iBuf := 1 to Min(FMotionPredictMaxBufferedFrames, frmRelIdx) do
-            Frame.Predict(MTPool, FMotionPredictRadius, iBuf, DCTBuffer, FrameBuffer);
-          Frame.PrepareDCTs(MTPool, DCTBuffer.GetBuffer, FrameBuffer.GetBuffer);
-        end;
+        Frame.DirectBlit(MTPool, FrameBuffer);
       finally
         Frame.ReleaseFrameTiles;
       end;
 
-      DCTBuffer.AdvanceFrame;
       FrameBuffer.AdvanceFrame;
 
       Write(frmIdx + 1:8, ' / ', Length(FFrames):8, #13);
@@ -2705,7 +2431,6 @@ begin
 
     ProgressRedraw(1, 'PredictMotion');
   finally
-    DCTBuffer.Free;
     FrameBuffer.Free;
     MTPool.Free;
   end;
@@ -2752,11 +2477,9 @@ var
     end;
 
   var
-    iBinDS, iDS, iPx, iModa: Integer;
+    iBinDS, iDS: Integer;
     MBKM: TParallelMiniBatchKMeans;
-    CpnPixels: TCpnPixelsDouble;
     BinWeight: TCardinalDynArray;
-    Line: TParallelMiniBatchKMeans.TDCTFloatVector;
     Tag: String;
   begin
     if (KMBinSize[ABin] = 0) or (BinTileCount[ABin] = 0) then
@@ -2775,21 +2498,7 @@ var
     for iDS := 0 to High(KMDataset) do
       if (KMBin[iDS] = ABin) and (KMWeight[iDS] > 0) then
       begin
-        for iModa := 0 to FPaletteSize - 1 do
-        begin
-          for iPx := 0 to Sqr(cTileWidth) - 1 do
-            CpnPixels[0, iPx shr cTileWidthBits, iPx and (cTileWidth - 1)] := IfThen(KMDataset[iDS, iPx] = iModa, -Low(ShortInt));
-
-          specialize WaveletGS<Double, PDouble>(@CpnPixels[0, 0, 0], @Line[iModa * Sqr(cTileWidth)], cTileWidth, cTileWidth, cTileWidthBits - 1);
-        end;
-
-        for iPx := 0 to Sqr(cTileWidth) - 1 do
-          for iModa := 0 to FPaletteSize - 1 do
-          begin
-            Assert(InRange(Line[iModa * Sqr(cTileWidth) + iPx], Low(SmallInt), High(SmallInt)));
-            BinDataset[iBinDS, iPx * FPaletteSize + iModa] := EnsureRange(Round(Line[iModa * Sqr(cTileWidth) + iPx]), Low(SmallInt), High(SmallInt));
-          end;
-
+        ComputePalTilePsyVisFeatures(@KMDataset[iDS, 0], @BinDataset[iBinDS, 0]);
         BinDSIdx[iBinDS] := iDS;
         BinWeight[iBinDS] := KMWeight[iDS];
         Inc(iBinDS);
@@ -2912,11 +2621,8 @@ end;
 
 procedure TTilingEncoder.Reconstruct;
 var
-  kfIdx, frmIdx, frmRelIdx, iBuf: Integer;
-  isKFFF: Boolean;
+  kfIdx, frmIdx: Integer;
   Frame: TFrame;
-  FrameBuffer: TFrameBuffer;
-  DCTBuffer: TDCTBuffer;
   MTPool: TMTPool;
 begin
   if Length(FFrames) = 0 then
@@ -2932,42 +2638,24 @@ begin
   begin
     PrepareReconstruct(kfIdx);
     MTPool := TMTPool.Create(MaxThreadCount);
-    FrameBuffer := TFrameBuffer.Create(FMotionPredictMaxBufferedFrames + 1, FScreenHeight, FScreenWidth);
-    DCTBuffer := TDCTBuffer.Create(FMotionPredictMaxBufferedFrames, PaletteCount, (FScreenHeight - cTileWidth + 1) * (FScreenWidth - cTileWidth + 1));
     try
       for frmIdx := FKeyFrames[kfIdx].StartFrame to FKeyFrames[kfIdx].EndFrame do
       begin
         Frame := FFrames[frmIdx];
 
-        isKFFF := Frame.Index = Frame.PKeyFrame.StartFrame;
-        frmRelIdx := Frame.Index - Frame.PKeyFrame.StartFrame;
-
         Frame.AcquireFrameTiles;
         try
           Frame.ResetTileMap(True, True);
-
-          Frame.Reconstruct(MTPool, FrameBuffer);
-
-          if not isKFFF then
-            for iBuf := Min(FMotionPredictMaxBufferedFrames, frmRelIdx) downto 1 do
-              Frame.Predict(MTPool, FMotionPredictRadius, iBuf, DCTBuffer, FrameBuffer);
-
-          Frame.PredictedBlit(MTPool, FrameBuffer);
-          Frame.PrepareDCTs(MTPool, DCTBuffer.GetBuffer, FrameBuffer.GetBuffer);
+          Frame.Reconstruct(MTPool);
         finally
           Frame.ReleaseFrameTiles;
         end;
-
-        DCTBuffer.AdvanceFrame;
-        FrameBuffer.AdvanceFrame;
 
         Frame.PKeyFrame.LogPSNR;
 
         Write(frmIdx + 1:8, ' / ', Length(FFrames):8, #13);
       end;
     finally
-      DCTBuffer.Free;
-      FrameBuffer.Free;
       MTPool.Free;
       FinishReconstruct;
     end;
@@ -3480,7 +3168,7 @@ begin
   FScreenHeight := FTileMapHeight * cTileWidth;
 
   FRenderFrameBuffer.Free;
-  FRenderFrameBuffer := TFrameBuffer.Create(FMotionPredictMaxBufferedFrames + 1, FScreenHeight, FScreenWidth);
+  FRenderFrameBuffer := TFrameBuffer.Create(1, FScreenHeight, FScreenWidth);
 
   FInputBitmap.Width:=FScreenWidth;
   FInputBitmap.Height:=FScreenHeight;
@@ -3665,29 +3353,10 @@ begin
   FRenderOutputDirty := True;
 end;
 
-procedure TTilingEncoder.SetRenderPredicted(AValue: Boolean);
-begin
-  if FRenderPredicted = AValue then Exit;
-  FRenderPredicted := AValue;
-  FRenderOutputDirty := AValue;
-end;
-
 procedure TTilingEncoder.SetRenderTilePage(AValue: Integer);
 begin
   if FRenderTilePage = AValue then Exit;
   FRenderTilePage := Max(0, AValue);
-end;
-
-procedure TTilingEncoder.SetMotionPredictRadius(AValue: Integer);
-begin
-  if FMotionPredictRadius = AValue then Exit;
-  FMotionPredictRadius := EnsureRange(AValue, 0, -Low(ShortInt));
-end;
-
-procedure TTilingEncoder.SetMotionPredictMaxBufferedFrames(AValue: Integer);
-begin
-  if FMotionPredictMaxBufferedFrames = AValue then Exit;
-  FMotionPredictMaxBufferedFrames := EnsureRange(AValue, 1, 4);
 end;
 
 procedure TTilingEncoder.SetGlobalTilingQualityBasedTileCount(AValue: Double);
@@ -3886,6 +3555,28 @@ begin
   for y := 0 to (cTileWidth - 1) do
     for x := 0 to (cTileWidth - 1) do
       ATile.RGBPixels[y, x] := FromCpn(x, y);
+end;
+
+procedure TTilingEncoder.ComputePalTilePsyVisFeatures(APalPixels: PByte; AFeatures: PSmallInt);
+var
+  iPx, iModa: Integer;
+  CpnPixels: array[0 .. Sqr(cTileWidth) - 1] of Double;
+  Line: TParallelMiniBatchKMeans.TDCTFloatVector;
+begin
+  for iModa := 0 to FPaletteSize - 1 do
+  begin
+    for iPx := 0 to Sqr(cTileWidth) - 1 do
+      CpnPixels[iPx] := IfThen(APalPixels[iPx] = iModa, -Low(ShortInt));
+
+    specialize WaveletGS<Double, PDouble>(@CpnPixels[0], @Line[iModa * Sqr(cTileWidth)], cTileWidth, cTileWidth, cTileWidthBits - 1);
+  end;
+
+  for iPx := 0 to Sqr(cTileWidth) - 1 do
+    for iModa := 0 to FPaletteSize - 1 do
+    begin
+      Assert(InRange(Line[iModa * Sqr(cTileWidth) + iPx], Low(SmallInt), High(SmallInt)));
+      AFeatures[iPx * FPaletteSize + iModa] := EnsureRange(Round(Line[iModa * Sqr(cTileWidth) + iPx]), Low(SmallInt), High(SmallInt));
+    end;
 end;
 
 // from https://lists.freepascal.org/pipermail/fpc-announce/2006-September/000508.html
@@ -4915,55 +4606,6 @@ begin
         FOutputBitmap.EndUpdate;
       end;
 
-      if not FRenderPredicted then
-      begin
-        canvas := FOutputBitmap.Canvas;
-
-        canvas.Pen.Style := psSolid;
-        canvas.Brush.Style := bsSolid;
-
-        off := cTileWidth div 2;
-
-        for sy := 0 to FTileMapHeight - 1 do
-          for sx := 0 to FTileMapWidth - 1 do
-          begin
-            TMI := @Frame.TileMap[sy, sx];
-
-            if TMI^.IsSmoothed then
-            begin
-              canvas.Brush.Color := clWhite;
-              canvas.FrameRect(
-                (sx shl cTileWidthBits) - 3 + off, (sy shl cTileWidthBits) - 3 + off,
-                (sx shl cTileWidthBits) + 3 + off, (sy shl cTileWidthBits) + 3 + off);
-            end
-            else if TMI^.IsMotion then
-            begin
-              siz := Abs(TMI^.MotionX) + Abs(TMI^.MotionY);
-              col := Max(0, CDrawPredictBaseLuma - siz);
-
-              if TMI^.MotionBackBufferOffset > 1 then
-                col := ToRGB(col, col, $ff)
-              else
-                col := ToRGB($ff, col, col);
-
-              if siz = 0 then
-              begin
-                canvas.Brush.Color := col;
-                canvas.FillRect(
-                  (sx shl cTileWidthBits) - 1 + off, (sy shl cTileWidthBits) - 1 + off,
-                  (sx shl cTileWidthBits) + 1 + off, (sy shl cTileWidthBits) + 1 + off);
-              end
-              else
-              begin
-                canvas.Pen.Color := col;
-                canvas.Line(
-                  (sx shl cTileWidthBits) + off, (sy shl cTileWidthBits) + off,
-                  (sx shl cTileWidthBits) + TMI^.MotionX + off, (sy shl cTileWidthBits) + TMI^.MotionY + off);
-              end;
-            end;
-          end;
-      end;
-
       FRenderOutputDirty := False;
       FRenderOuptutFrameIndex := Frame.Index;
     end;
@@ -5054,9 +4696,6 @@ begin
     ini.WriteInteger('Load', 'FrameCount', FrameCountSetting);
     ini.WriteInteger('Load', 'Cropping', Ord(Cropping));
 
-    ini.WriteInteger('MotionPredict', 'MotionPredictRadius', MotionPredictRadius);
-    ini.WriteInteger('MotionPredict', 'MotionPredictMaxBufferedFrames', MotionPredictMaxBufferedFrames);
-
     ini.WriteFloat('GlobalTiling', 'GlobalTilingQualityBasedTileCount', GlobalTilingQualityBasedTileCount);
     ini.WriteInteger('GlobalTiling', 'GlobalTilingTileCount', GlobalTilingTileCount);
 
@@ -5093,9 +4732,6 @@ begin
     v := ini.ReadInteger('Load', 'Cropping', Ord(Cropping));
     if v in [Ord(cmZoom), Ord(cmLetterbox), Ord(cmPanAndScan)] then
       Cropping := TCroppingMode(v);
-
-    MotionPredictRadius := ini.ReadInteger('MotionPredict', 'MotionPredictRadius', MotionPredictRadius);
-    MotionPredictMaxBufferedFrames := ini.ReadInteger('MotionPredict', 'MotionPredictMaxBufferedFrames', MotionPredictMaxBufferedFrames);
 
     GlobalTilingQualityBasedTileCount := ini.ReadFloat('GlobalTiling', 'GlobalTilingQualityBasedTileCount', GlobalTilingQualityBasedTileCount);
     GlobalTilingTileCount := ini.ReadInteger('GlobalTiling', 'GlobalTilingTileCount', GlobalTilingTileCount); // after GlobalTilingQualityBasedTileCount because has priority
@@ -5138,9 +4774,6 @@ begin
 
   PaletteSize := cMDPaletteSize;
   PaletteCountSetting := cMDPaletteCount;
-
-  MotionPredictRadius := 16;
-  MotionPredictMaxBufferedFrames := 2;
 
   GlobalTilingQualityBasedTileCount := 2.0;
   GlobalTilingTileCount := 0; // after GlobalTilingQualityBasedTileCount because has priority
@@ -6207,7 +5840,6 @@ begin
   FTilesBitmap := TBitmap.Create;
 
   FRenderOuptutFrameIndex := -1;
-  FRenderPredicted := True;
   FRenderMirrored := True;
   FRenderOutputDithered := True;
 
