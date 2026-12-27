@@ -243,13 +243,17 @@ procedure TParallelMiniBatchKMeans.InitFarthestFirst;
 var
   lastCentroid: Integer;
   minDistances: array of Int64;
+  chosen: TBooleanDynArray;
 
   procedure DoImage(Index: PtrInt; Data: Pointer);
   var
     d: Int64;
   begin
-    d := MinimumEuclideanDistance(FImages[Index], centroids[lastCentroid], minDistances[Index] div FWeights[Index]);
-    minDistances[Index] := Min(minDistances[Index], d * FWeights[Index]);
+    if not chosen[Index] then
+    begin
+      d := MinimumEuclideanDistance(FImages[Index], centroids[lastCentroid], minDistances[Index] div FWeights[Index]);
+      minDistances[Index] := Min(minDistances[Index], d * FWeights[Index]);
+    end;
   end;
 
 var
@@ -257,7 +261,6 @@ var
   c, i: Integer;
   v, farthest: Int64;
   nextCentroidIndex: Integer;
-  chosen: TBooleanDynArray;
 begin
   SetLength(FCentroids, FNumberOfCentroids);
   SetLength(minDistances, Length(FImages));
