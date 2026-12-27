@@ -381,8 +381,6 @@ type
     FCS: TRTLCriticalSection;
     FGlobalTilingThoroughness: Integer;
     FKeyFramesLeft: Integer;
-    FPredictMotionPSNRMean: Double;
-    FPredictMotionPSNRStdErr: Double;
     FReconstructPSNR: Double;
 
     FGamma: array[0..1] of TFloat;
@@ -2379,7 +2377,7 @@ end;
 
 procedure TTilingEncoder.PredictMotion;
 var
-  frmIdx, sy, sx: Integer;
+  frmIdx: Integer;
   Frame: TFrame;
   FrameBuffer: TFrameBuffer;
   MTPool: TMTPool;
@@ -2407,28 +2405,6 @@ begin
 
       Write(frmIdx + 1:8, ' / ', Length(FFrames):8, #13);
     end;
-
-    FPredictMotionPSNRMean := 0.0;
-    for frmIdx := 0 to High(FFrames) do
-    begin
-      Frame := FFrames[frmIdx];
-      for sy := 0 to FTileMapHeight - 1 do
-        for sx := 0 to FTileMapWidth - 1 do
-          FPredictMotionPSNRMean += EuclideanToPSNR(Frame.TileMap[sy, sx].Error);
-    end;
-    FPredictMotionPSNRMean /= Length(FFrames) * FTileMapSize;
-
-    FPredictMotionPSNRStdErr := 0.0;
-    for frmIdx := 0 to High(FFrames) do
-    begin
-      Frame := FFrames[frmIdx];
-      for sy := 0 to FTileMapHeight - 1 do
-        for sx := 0 to FTileMapWidth - 1 do
-          FPredictMotionPSNRStdErr += Sqr(EuclideanToPSNR(Frame.TileMap[sy, sx].Error) - FPredictMotionPSNRMean);
-    end;
-    FPredictMotionPSNRStdErr := Sqrt(FPredictMotionPSNRStdErr / (Length(FFrames) * FTileMapSize - 1));
-
-    WriteLn(FPredictMotionPSNRMean:12:6, FPredictMotionPSNRStdErr:12:6);
 
     ProgressRedraw(1, 'PredictMotion');
   finally
@@ -2491,7 +2467,6 @@ var
     SetLength(BinDataset, KMBinSize[ABin]);
     SetLength(BinWeight, KMBinSize[ABin]);
     SetLength(BinDSIdx, KMBinSize[ABin]);
-    SetLength(KMBinCentroidDSIdx[ABin], BinTileCount[ABin]);
 
     iBinDS := 0;
     for iDS := 0 to High(KMDataset) do
@@ -2504,21 +2479,29 @@ var
       end;
     Assert(iBinDS = KMBinSize[ABin]);
 
-    MBKM := TParallelMiniBatchKMeans.Create(BinDataset, BinWeight, BinTileCount[ABin], FTileMapSize, MaxThreadCount, False, Tag);
-    try
-      MBKM.Run;
+    if BinTileCount[ABin] < KMBinSize[ABin] then
+    begin
+      MBKM := TParallelMiniBatchKMeans.Create(BinDataset, BinWeight, BinTileCount[ABin], FTileMapSize, MaxThreadCount, False, Tag);
+      try
+        MBKM.Run;
 
-      BinCentroids := MBKM.Centroids;
-      MBKM.MTPool.DoLocalProc(@DoCentroids, 0, BinTileCount[ABin] - 1);
-    finally
-      MBKM.Free;
+        SetLength(KMBinCentroidDSIdx[ABin], BinTileCount[ABin]);
+        BinCentroids := MBKM.Centroids;
+        MBKM.MTPool.DoLocalProc(@DoCentroids, 0, BinTileCount[ABin] - 1);
+      finally
+        MBKM.Free;
+      end;
+    end
+    else
+    begin
+      KMBinCentroidDSIdx[ABin] := Copy(BinDSIdx);
+      WriteLn;
     end;
   end;
 
 var
   di, FTIdx, iFrm, iDS, iCentroid, sy, sx, iBin, actualTileCount, activeDSSize: Integer;
   statsAcc, acc: UInt64;
-  errorThres: Double;
   Frame: TFrame;
   Tile: PTile;
   binStats: array[0 .. Sqr(cTileWidth) - 1] of UInt64;
@@ -2534,8 +2517,6 @@ begin
   SetLength(KMWeight, Length(KMDataset));
   SetLength(KMBin, Length(KMDataset));
 
-  errorThres := PSNRToEuclidean(FPredictMotionPSNRMean + FPredictMotionPSNRStdErr);
-
   activeDSSize := 0;
   di := 0;
   for iFrm := 0 to High(FFrames) do
@@ -2549,7 +2530,7 @@ begin
         begin
           FTIdx := sy * FTileMapWidth + sx;
           Move(Frame.FrameTiles[FTIdx]^.GetPalPixelsPtr^[0, 0], KMDataset[di, 0], SizeOf(TPalPixels));
-          KMWeight[di] := Floor(Sqrt(Frame.TileMap[sy, sx].Error / errorThres));
+          KMWeight[di] := Floor(Sqrt(Frame.TileMap[sy, sx].Error));
           KMBin[di] := (GetTileHighestSameIndexCount(Frame.FrameTiles[FTIdx]^) - 1) shr FGlobalTilingThoroughness;
           Inc(KMBinSize[KMBin[di]], Ord(KMWeight[di] > 0));
           Inc(activeDSSize, Ord(KMWeight[di] > 0));
@@ -4779,7 +4760,7 @@ begin
   PaletteSize := cMDPaletteSize;
   PaletteCountSetting := cMDPaletteCount;
 
-  GlobalTilingQualityBasedTileCount := 2.0;
+  GlobalTilingQualityBasedTileCount := 10.0;
   GlobalTilingTileCount := 0; // after GlobalTilingQualityBasedTileCount because has priority
   GlobalTilingThoroughness := 2;
 
