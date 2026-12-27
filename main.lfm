@@ -222,7 +222,7 @@ object MainForm: TMainForm
         object Label12: TLabel
           Left = 8
           Height = 15
-          Top = 160
+          Top = 192
           Width = 271
           Caption = 'Palettes layout (higher -> more colors) (count; size)'
           ParentColor = False
@@ -230,7 +230,7 @@ object MainForm: TMainForm
         object cbxPalSize: TComboBox
           Left = 411
           Height = 23
-          Top = 156
+          Top = 188
           Width = 64
           DropDownCount = 20
           ItemHeight = 15
@@ -240,13 +240,13 @@ object MainForm: TMainForm
             '8'
             '15'
           )
-          TabOrder = 10
+          TabOrder = 11
           OnChange = UpdateGUI
         end
         object cbxPalCount: TComboBox
           Left = 346
           Height = 23
-          Top = 156
+          Top = 188
           Width = 64
           DropDownCount = 20
           ItemHeight = 15
@@ -255,7 +255,7 @@ object MainForm: TMainForm
             '2'
             '4'
           )
-          TabOrder = 9
+          TabOrder = 10
           OnChange = UpdateGUI
         end
         object cbxCropping: TComboBox
@@ -307,6 +307,27 @@ object MainForm: TMainForm
           TabOrder = 8
           Value = 200000000
           OnChange = UpdateGUI
+        end
+        object Label16: TLabel
+          Left = 8
+          Height = 15
+          Top = 160
+          Width = 221
+          Caption = 'Tile reduction thoroughness (fast -> slow)'
+          ParentColor = False
+        end
+        object tbThor: TTrackBar
+          Left = 346
+          Height = 24
+          Top = 156
+          Width = 161
+          Max = 6
+          Position = 0
+          ShowSelRange = False
+          OnChange = UpdateGUI
+          Color = 3487029
+          ParentColor = False
+          TabOrder = 9
         end
       end
       object gbCPU: TGroupBox

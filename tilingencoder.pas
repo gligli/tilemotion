@@ -379,6 +379,7 @@ type
     // encoder state variables
 
     FCS: TRTLCriticalSection;
+    FGlobalTilingThoroughness: Integer;
     FKeyFramesLeft: Integer;
     FPredictMotionPSNRMean: Double;
     FPredictMotionPSNRStdErr: Double;
@@ -465,6 +466,7 @@ type
     procedure SetPaletteSize(AValue: Integer);
     procedure SetGlobalTilingQualityBasedTileCount(AValue: Double);
     procedure SetGlobalTilingTileCount(AValue: Integer);
+    procedure SetGlobalTilingThoroughness(AValue: Integer);
     procedure SetRenderFrameIndex(AValue: Integer);
     procedure SetRenderGammaValue(AValue: Double);
     procedure SetRenderMirrored(AValue: Boolean);
@@ -607,6 +609,7 @@ type
     property DitheringYliluoma2MixedColors: Integer read FDitheringYliluoma2MixedColors write SetDitheringYliluoma2MixedColors;
     property GlobalTilingTileCount: Integer read FGlobalTilingTileCount write SetGlobalTilingTileCount;
     property GlobalTilingQualityBasedTileCount: Double read FGlobalTilingQualityBasedTileCount write SetGlobalTilingQualityBasedTileCount;
+    property GlobalTilingThoroughness: Integer read FGlobalTilingThoroughness write SetGlobalTilingThoroughness;
     property MaxThreadCount: Integer read FMaxThreadCount write SetMaxThreadCount;
     property ShotTransMaxSecondsPerKF: Double read FShotTransMaxSecondsPerKF write SetShotTransMaxSecondsPerKF;
     property ShotTransMinSecondsPerKF: Double read FShotTransMinSecondsPerKF write SetShotTransMinSecondsPerKF;
@@ -2435,8 +2438,6 @@ begin
 end;
 
 procedure TTilingEncoder.Reduce;
-const
-  cBinCountShift = 0;
 var
   startTile, activeBinCount: Integer;
   KMDataset: TByteDynArray2;
@@ -2549,7 +2550,7 @@ begin
           FTIdx := sy * FTileMapWidth + sx;
           Move(Frame.FrameTiles[FTIdx]^.GetPalPixelsPtr^[0, 0], KMDataset[di, 0], SizeOf(TPalPixels));
           KMWeight[di] := Floor(Sqrt(Frame.TileMap[sy, sx].Error / errorThres));
-          KMBin[di] := (GetTileHighestSameIndexCount(Frame.FrameTiles[FTIdx]^) - 1) shr cBinCountShift;
+          KMBin[di] := (GetTileHighestSameIndexCount(Frame.FrameTiles[FTIdx]^) - 1) shr FGlobalTilingThoroughness;
           Inc(KMBinSize[KMBin[di]], Ord(KMWeight[di] > 0));
           Inc(activeDSSize, Ord(KMWeight[di] > 0));
           Inc(di);
@@ -3384,6 +3385,12 @@ begin
     FGlobalTilingTileCount := EnsureRange(FGlobalTilingTileCount, 0, RawTileCount)
   else
     FGlobalTilingTileCount := max(FGlobalTilingTileCount, 0);
+end;
+
+procedure TTilingEncoder.SetGlobalTilingThoroughness(AValue: Integer);
+begin
+  if FGlobalTilingThoroughness = AValue then Exit;
+  FGlobalTilingThoroughness := EnsureRange(AValue, 0, cTileWidthBits * 2);
 end;
 
 procedure TTilingEncoder.ConvertToCpnPixels(const ATile: TTile; FromPal, UseLAB, VMirror, HMirror: Boolean; const APalette: TIntegerDynArray; out ACpnPixels: TCpnPixels);
@@ -4693,6 +4700,7 @@ begin
 
     ini.WriteFloat('GlobalTiling', 'GlobalTilingQualityBasedTileCount', GlobalTilingQualityBasedTileCount);
     ini.WriteInteger('GlobalTiling', 'GlobalTilingTileCount', GlobalTilingTileCount);
+    ini.WriteInteger('GlobalTiling', 'GlobalTilingThoroughness', GlobalTilingThoroughness);
 
     ini.WriteInteger('Dither', 'PaletteSize', PaletteSize);
     ini.WriteInteger('Dither', 'PaletteCount', PaletteCountSetting);
@@ -4730,6 +4738,7 @@ begin
 
     GlobalTilingQualityBasedTileCount := ini.ReadFloat('GlobalTiling', 'GlobalTilingQualityBasedTileCount', GlobalTilingQualityBasedTileCount);
     GlobalTilingTileCount := ini.ReadInteger('GlobalTiling', 'GlobalTilingTileCount', GlobalTilingTileCount); // after GlobalTilingQualityBasedTileCount because has priority
+    GlobalTilingThoroughness := ini.ReadInteger('GlobalTiling', 'GlobalTilingThoroughness', GlobalTilingThoroughness);
 
     PaletteSize := ini.ReadInteger('Dither', 'PaletteSize', PaletteSize);
     PaletteCountSetting := ini.ReadInteger('Dither', 'PaletteCount', PaletteCountSetting);
@@ -4772,6 +4781,7 @@ begin
 
   GlobalTilingQualityBasedTileCount := 2.0;
   GlobalTilingTileCount := 0; // after GlobalTilingQualityBasedTileCount because has priority
+  GlobalTilingThoroughness := 2;
 
   DitheringMode := pvsWeightedSpeDCT;
   DitheringUseThomasKnoll := False;
