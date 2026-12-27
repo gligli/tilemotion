@@ -275,7 +275,7 @@ begin
   begin
     FMTPool.DoLocalProc(@DoImage, 0, High(FImages));
 
-    farthest := 0;
+    farthest := Low(Int64);
     nextCentroidIndex := -1;
     for i := 0 to High(minDistances) do
     begin
