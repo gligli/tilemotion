@@ -2597,6 +2597,12 @@ begin
   end;
 
   ProgressRedraw(3, 'BuildTiles');
+
+  MakeTilesUnique(False);
+
+  WriteLn('MakeTilesUnique: ', Length(Tiles):12, ' / ', Length(FFrames) * FTileMapSize:12,  ' unique tiles, (', Length(Tiles) * 100.0 / (Length(FFrames) * FTileMapSize):4:3, '%)');
+
+  ProgressRedraw(4, 'MakeTilesUnique');
 end;
 
 procedure TTilingEncoder.Reconstruct;
