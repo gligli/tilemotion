@@ -455,7 +455,7 @@ begin
 
     Inc(iteration);
 
-    Write(FVerboseTag, 'Iteration: ', iteration:4, ' Error: ', psnr:10:6, ' Delta: ', psnrDelta:10:6, #13);
+    Write(FVerboseTag, 'Iteration: ', iteration:4, ' PSNR: ', psnr:10:6, ' Delta: ', psnrDelta:10:6, #13);
     if FVerbose then
       WriteLn;
 
