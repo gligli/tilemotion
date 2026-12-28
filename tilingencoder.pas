@@ -2599,10 +2599,9 @@ begin
   ProgressRedraw(3, 'BuildTiles');
 
   MakeTilesUnique(False);
+  ReindexTiles(False);
 
-  WriteLn('MakeTilesUnique: ', Length(Tiles):12, ' / ', Length(FFrames) * FTileMapSize:12,  ' unique tiles, (', Length(Tiles) * 100.0 / (Length(FFrames) * FTileMapSize):4:3, '%)');
-
-  ProgressRedraw(4, 'MakeTilesUnique');
+  ProgressRedraw(4, 'Reindex');
 end;
 
 procedure TTilingEncoder.Reconstruct;
@@ -5066,7 +5065,7 @@ begin
 
   // Build KNN
 
-  DS^.ANN := ann_kdtree_short_create(@DS^.DatasetPtrs[0], DS^.KNNSize, cTileDCTSize, 1, ANN_KD_SUGGEST);
+  DS^.ANN := ann_kdtree_short_create(@DS^.DatasetPtrs[0], DS^.KNNSize, cTileDCTSize, 8, ANN_KD_STD);
 
   // Dataset is ready
 
