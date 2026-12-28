@@ -446,7 +446,7 @@ begin
     psnr := EuclideanToPSNR(error);
 
     if not IsInfinite(psnrDelta) and not IsInfinite(previousPSNR) then
-      psnrDelta := lerp(psnrDelta, psnr - previousPSNR, 0.25);
+      psnrDelta := lerp(psnrDelta, psnr - previousPSNR, 0.1);
 
     if IsInfinite(psnrDelta) and not IsInfinite(previousPSNR) then
       psnrDelta := psnr - previousPSNR;
@@ -459,7 +459,7 @@ begin
     if FVerbose then
       WriteLn;
 
-    if psnrDelta < cPSNRPrecision then
+    if ((iteration >= 100) or (psnrDelta = 0.0)) and (psnrDelta < cPSNRPrecision) then
       Break;
   end;
 
