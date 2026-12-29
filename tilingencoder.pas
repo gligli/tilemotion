@@ -6242,7 +6242,7 @@ begin
 
   FRenderPage := rpOutput;
   ClearAll(False);
-  ReframeUI(80, 45);
+  ReframeUI(40, 30);
   FFramesPerSecond := 24.0;
 
   LoadDefaultSettings;

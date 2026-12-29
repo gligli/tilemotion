@@ -887,14 +887,15 @@ begin
   FTilingEncoder := TTilingEncoder.Create;
   FTilingEncoder.OnProgress := @TilingEncoderProgress;
 
-  Constraints.MinHeight := Height;
-  Constraints.MinWidth := Width;
-  pcPages.ActivePage := tsSettings;
-
   FTrackbarTickCount := -1;
 
   FLockChanges := True;
   try
+    Constraints.MinHeight := Height;
+    Constraints.MinWidth := Width;
+    pcPages.ActivePage := tsSettings;
+    chkStretch.State := cbGrayed;
+
     for es := Succ(Low(TEncoderStep)) to High(TEncoderStep) do
     begin
       cbxStartStep.AddItem(Copy(GetEnumName(TypeInfo(TEncoderStep), Ord(es)), 3), TObject(PtrInt(Ord(es))));
