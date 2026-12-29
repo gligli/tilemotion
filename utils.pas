@@ -997,7 +997,7 @@ function ApplyMotionPredictionPenalty(ox, oy, dx, dy, backBufOff: Integer): Card
 begin
   // apply a penalty of the euclidean distance to the center
   // rationale: slightly favoring the center in case of ties improves compressibility
-  Result := (Sqr(ox - dx) + Sqr(oy - dy)) * backBufOff;
+  Result := (Abs(ox - dx) + Abs(oy - dy)) * backBufOff;
 end;
 
 function ApplyBlendPredictionPenalty(alpha, weight, backBufOff: Integer): Cardinal;

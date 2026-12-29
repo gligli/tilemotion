@@ -1,8 +1,8 @@
 object MainForm: TMainForm
   Left = 394
-  Height = 700
+  Height = 864
   Top = 181
-  Width = 1120
+  Width = 1152
   HorzScrollBar.Increment = 128
   HorzScrollBar.Page = 1
   HorzScrollBar.Tracking = True
@@ -14,8 +14,8 @@ object MainForm: TMainForm
   ActiveControl = tbFrame
   AutoScroll = True
   Caption = 'GliGli''s TileMotion encoder'
-  ClientHeight = 700
-  ClientWidth = 1120
+  ClientHeight = 864
+  ClientWidth = 1152
   DoubleBuffered = True
   KeyPreview = True
   ParentDoubleBuffered = False
@@ -29,8 +29,8 @@ object MainForm: TMainForm
   object tbFrame: TTrackBar
     Left = 0
     Height = 41
-    Top = 630
-    Width = 1120
+    Top = 794
+    Width = 1152
     Max = 0
     PageSize = 1
     Position = 0
@@ -47,7 +47,7 @@ object MainForm: TMainForm
   object chkPlay: TCheckBox
     Left = 8
     Height = 19
-    Top = 675
+    Top = 839
     Width = 69
     Anchors = [akLeft, akBottom]
     Caption = 'Play (F11)'
@@ -57,7 +57,7 @@ object MainForm: TMainForm
   object chkMirrored: TCheckBox
     Left = 96
     Height = 19
-    Top = 675
+    Top = 839
     Width = 64
     Anchors = [akLeft, akBottom]
     Caption = 'Mirrored'
@@ -69,18 +69,18 @@ object MainForm: TMainForm
   object chkGamma: TCheckBox
     Left = 480
     Height = 19
-    Top = 675
+    Top = 839
     Width = 62
     Anchors = [akLeft, akBottom]
     AutoSize = False
     Caption = 'Gamma'
-    TabOrder = 11
+    TabOrder = 12
     OnChange = UpdateVideo
   end
   object lblCorrel: TLabel
-    Left = 1040
+    Left = 1072
     Height = 15
-    Top = 677
+    Top = 841
     Width = 75
     Alignment = taRightJustify
     Anchors = [akRight, akBottom]
@@ -89,9 +89,9 @@ object MainForm: TMainForm
     ParentColor = False
   end
   object Label5: TLabel
-    Left = 881
+    Left = 913
     Height = 15
-    Top = 677
+    Top = 841
     Width = 157
     Anchors = [akRight, akBottom]
     Caption = 'PSNR-HVS (objective quality):'
@@ -100,19 +100,19 @@ object MainForm: TMainForm
   object sedPalIdx: TSpinEdit
     Left = 408
     Height = 23
-    Top = 673
+    Top = 837
     Width = 64
     Anchors = [akLeft, akBottom]
     AutoSize = False
     MinValue = -1
-    TabOrder = 10
+    TabOrder = 11
     Value = -1
     OnChange = UpdateVideo
   end
   object Label8: TLabel
     Left = 360
     Height = 15
-    Top = 677
+    Top = 841
     Width = 36
     Anchors = [akLeft, akBottom]
     Caption = 'Palette'
@@ -120,9 +120,9 @@ object MainForm: TMainForm
   end
   object pcPages: TPageControl
     Left = 0
-    Height = 590
+    Height = 754
     Top = 40
-    Width = 1120
+    Width = 1152
     ActivePage = tsSettings
     Anchors = [akTop, akLeft, akRight, akBottom]
     TabIndex = 0
@@ -130,18 +130,18 @@ object MainForm: TMainForm
     OnChange = UpdateVideo
     object tsSettings: TTabSheet
       Caption = 'Settings'
-      ClientHeight = 562
-      ClientWidth = 1112
+      ClientHeight = 726
+      ClientWidth = 1144
       ParentBiDiMode = False
       PopupMenu = pmProcesses
       object gbMain: TGroupBox
         Left = 8
-        Height = 235
+        Height = 276
         Top = 4
-        Width = 1096
+        Width = 988
         Caption = 'Main options'
-        ClientHeight = 215
-        ClientWidth = 1092
+        ClientHeight = 256
+        ClientWidth = 984
         TabOrder = 0
         object edOutput: TEdit
           Left = 346
@@ -222,7 +222,7 @@ object MainForm: TMainForm
         object Label12: TLabel
           Left = 8
           Height = 15
-          Top = 192
+          Top = 196
           Width = 271
           Caption = 'Palettes layout (higher -> more colors) (count; size)'
           ParentColor = False
@@ -230,7 +230,7 @@ object MainForm: TMainForm
         object cbxPalSize: TComboBox
           Left = 411
           Height = 23
-          Top = 188
+          Top = 192
           Width = 64
           DropDownCount = 20
           ItemHeight = 15
@@ -246,7 +246,7 @@ object MainForm: TMainForm
         object cbxPalCount: TComboBox
           Left = 346
           Height = 23
-          Top = 188
+          Top = 192
           Width = 64
           DropDownCount = 20
           ItemHeight = 15
@@ -277,6 +277,50 @@ object MainForm: TMainForm
           Width = 84
           Caption = 'Cropping mode'
           ParentColor = False
+        end
+        object Label18: TLabel
+          Left = 8
+          Height = 15
+          Top = 232
+          Width = 321
+          Caption = 'Motion prediction (higher -> slower) (radius; frame distance)'
+          ParentColor = False
+        end
+        object cbxMPRadius: TComboBox
+          Left = 346
+          Height = 23
+          Top = 228
+          Width = 64
+          DropDownCount = 20
+          ItemHeight = 15
+          Items.Strings = (
+            '1'
+            '2'
+            '4'
+            '8'
+            '16'
+            '32'
+            '64'
+            '128'
+          )
+          ReadOnly = True
+          TabOrder = 12
+          OnChange = UpdateGUI
+        end
+        object cbxMPMBF: TComboBox
+          Left = 411
+          Height = 23
+          Top = 228
+          Width = 64
+          DropDownCount = 20
+          ItemHeight = 15
+          Items.Strings = (
+            '1'
+          )
+          ReadOnly = True
+          Style = csDropDownList
+          TabOrder = 13
+          OnChange = UpdateGUI
         end
         object Label14: TLabel
           Left = 8
@@ -333,11 +377,11 @@ object MainForm: TMainForm
       object gbCPU: TGroupBox
         Left = 8
         Height = 58
-        Top = 496
-        Width = 1096
+        Top = 493
+        Width = 988
         Caption = 'Computing options'
         ClientHeight = 38
-        ClientWidth = 1092
+        ClientWidth = 984
         TabOrder = 2
         object lblMaxCores: TLabel
           Left = 8
@@ -361,17 +405,17 @@ object MainForm: TMainForm
       end
       object gbAdvanced: TGroupBox
         Left = 8
-        Height = 246
-        Top = 244
-        Width = 1096
+        Height = 206
+        Top = 284
+        Width = 988
         Caption = 'Advanced options'
-        ClientHeight = 226
-        ClientWidth = 1092
+        ClientHeight = 186
+        ClientWidth = 984
         TabOrder = 1
         object cbxYilMix: TComboBox
           Left = 346
           Height = 23
-          Top = 154
+          Top = 118
           Width = 64
           ItemHeight = 15
           Items.Strings = (
@@ -387,7 +431,7 @@ object MainForm: TMainForm
         object chkUseTK: TCheckBox
           Left = 8
           Height = 19
-          Top = 132
+          Top = 96
           Width = 351
           Alignment = taLeftJustify
           AutoSize = False
@@ -398,7 +442,7 @@ object MainForm: TMainForm
         object Label11: TLabel
           Left = 8
           Height = 15
-          Top = 158
+          Top = 122
           Width = 161
           Caption = 'Yliluoma 2 mixed colors count'
           ParentColor = False
@@ -406,7 +450,7 @@ object MainForm: TMainForm
         object Label10: TLabel
           Left = 8
           Height = 15
-          Top = 195
+          Top = 159
           Width = 118
           Caption = 'Gamma (visualization)'
           ParentColor = False
@@ -414,7 +458,7 @@ object MainForm: TMainForm
         object seVisGamma: TFloatSpinEdit
           Left = 346
           Height = 23
-          Top = 191
+          Top = 155
           Width = 64
           Increment = 0.1
           MaxValue = 10
@@ -473,7 +517,7 @@ object MainForm: TMainForm
         object Label17: TLabel
           Left = 8
           Height = 15
-          Top = 103
+          Top = 67
           Width = 189
           Caption = 'Prepare palettes psychovisual mode'
           ParentColor = False
@@ -481,7 +525,7 @@ object MainForm: TMainForm
         object cbxDitheringMode: TComboBox
           Left = 346
           Height = 23
-          Top = 99
+          Top = 63
           Width = 129
           DropDownCount = 20
           ItemHeight = 15
@@ -493,13 +537,13 @@ object MainForm: TMainForm
     end
     object tsInput: TTabSheet
       Caption = 'Input'
-      ClientHeight = 562
-      ClientWidth = 1112
+      ClientHeight = 726
+      ClientWidth = 1144
       object imgSource: TImage
         Left = 0
-        Height = 562
+        Height = 726
         Top = 0
-        Width = 1112
+        Width = 1144
         AntialiasingMode = amOff
         Align = alClient
         Center = True
@@ -512,13 +556,13 @@ object MainForm: TMainForm
     end
     object tsOutput: TTabSheet
       Caption = 'Output (F12)'
-      ClientHeight = 562
-      ClientWidth = 1112
+      ClientHeight = 726
+      ClientWidth = 1144
       object imgDest: TImage
         Left = 0
-        Height = 562
+        Height = 726
         Top = 0
-        Width = 1112
+        Width = 1144
         AntialiasingMode = amOff
         Align = alClient
         AutoSize = True
@@ -532,13 +576,13 @@ object MainForm: TMainForm
     end
     object tsTilesPal: TTabSheet
       Caption = 'Palettes / Tiles'
-      ClientHeight = 562
-      ClientWidth = 1112
+      ClientHeight = 726
+      ClientWidth = 1144
       object llPalTileDesc: TPanel
         Left = 8
         Height = 18
         Top = 10
-        Width = 1096
+        Width = 1128
         Anchors = [akTop, akLeft, akRight]
         BevelOuter = bvLowered
         Font.CharSet = ANSI_CHARSET
@@ -551,9 +595,9 @@ object MainForm: TMainForm
       end
       object imgTiles: TImage
         Left = 292
-        Height = 515
+        Height = 679
         Top = 40
-        Width = 795
+        Width = 827
         AntialiasingMode = amOff
         Anchors = [akTop, akLeft, akRight, akBottom]
         PopupMenu = pmProcesses
@@ -566,7 +610,7 @@ object MainForm: TMainForm
       object imgPalette: TPaintBox
         Cursor = crHandPoint
         Left = 8
-        Height = 515
+        Height = 679
         Top = 40
         Width = 256
         Anchors = [akTop, akLeft, akBottom]
@@ -580,7 +624,7 @@ object MainForm: TMainForm
       end
       object sbPalettes: TScrollBar
         Left = 264
-        Height = 515
+        Height = 679
         Top = 40
         Width = 17
         Anchors = [akTop, akLeft, akBottom]
@@ -591,8 +635,8 @@ object MainForm: TMainForm
         OnChange = sbPalettesChange
       end
       object sbTiles: TScrollBar
-        Left = 1087
-        Height = 515
+        Left = 1119
+        Height = 679
         Top = 39
         Width = 17
         Anchors = [akTop, akRight, akBottom]
@@ -653,13 +697,13 @@ object MainForm: TMainForm
     Left = 400
     Height = 16
     Top = 12
-    Width = 677
+    Width = 709
     Anchors = [akTop, akLeft, akRight]
     Smooth = True
     TabOrder = 4
   end
   object lblPct: TLabel
-    Left = 1073
+    Left = 1105
     Height = 15
     Top = 13
     Width = 39
@@ -673,7 +717,7 @@ object MainForm: TMainForm
     Left = 400
     Height = 18
     Top = 40
-    Width = 715
+    Width = 747
     Anchors = [akTop, akLeft, akRight]
     BevelInner = bvLowered
     BevelOuter = bvNone
@@ -682,7 +726,7 @@ object MainForm: TMainForm
     Font.Pitch = fpFixed
     Font.Quality = fqDraft
     ParentFont = False
-    TabOrder = 13
+    TabOrder = 14
   end
   object btnPM: TButton
     Left = 80
@@ -699,10 +743,22 @@ object MainForm: TMainForm
   object chkDitheredO: TCheckBox
     Left = 272
     Height = 19
-    Top = 675
+    Top = 839
     Width = 63
     Anchors = [akLeft, akBottom]
     Caption = 'Dithered'
+    Checked = True
+    State = cbChecked
+    TabOrder = 10
+    OnChange = UpdateVideo
+  end
+  object chkPredicted: TCheckBox
+    Left = 184
+    Height = 19
+    Top = 839
+    Width = 68
+    Anchors = [akLeft, akBottom]
+    Caption = 'Predicted'
     Checked = True
     State = cbChecked
     TabOrder = 9
@@ -711,12 +767,12 @@ object MainForm: TMainForm
   object chkStretch: TCheckBox
     Left = 560
     Height = 19
-    Top = 675
+    Top = 839
     Width = 68
     AllowGrayed = True
     Anchors = [akLeft, akBottom]
     Caption = 'Stretched'
-    TabOrder = 12
+    TabOrder = 13
     OnChange = UpdateVideo
   end
   object IdleTimer: TIdleTimer

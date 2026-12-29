@@ -18,11 +18,14 @@ type
     btnRunAll: TButton;
     btnPM: TButton;
     cbxDitheringMode: TComboBox;
+    cbxMPMBF: TComboBox;
+    cbxMPRadius: TComboBox;
     cbxPalCount: TComboBox;
     cbxPalSize: TComboBox;
     cbxCropping: TComboBox;
     cbxYilMix: TComboBox;
     chkStretch: TCheckBox;
+    chkPredicted: TCheckBox;
     cbxEndStep: TComboBox;
     cbxStartStep: TComboBox;
     chkDitheredO: TCheckBox;
@@ -49,6 +52,7 @@ type
     Label15: TLabel;
     Label16: TLabel;
     Label17: TLabel;
+    Label18: TLabel;
     Label20: TLabel;
     Label22: TLabel;
     Label4: TLabel;
@@ -744,12 +748,16 @@ begin
 
     FTilingEncoder.RenderPlaying := chkPlay.Checked;
     FTilingEncoder.RenderFrameIndex := Max(0, tbFrame.Position);
+    FTilingEncoder.RenderPredicted := chkPredicted.Checked;
     FTilingEncoder.RenderMirrored := chkMirrored.Checked;
     FTilingEncoder.RenderOutputDithered := chkDitheredO.Checked;
     FTilingEncoder.RenderUseGamma := chkGamma.Checked;
     FTilingEncoder.RenderPaletteIndex := sedPalIdx.Value;
     FTilingEncoder.RenderTilePage := sbTiles.Position;
     FTilingEncoder.RenderGammaValue := seVisGamma.Value;
+
+    FTilingEncoder.MotionPredictRadius := StrToIntDef(cbxMPRadius.Text, 0);
+    FTilingEncoder.MotionPredictMaxBufferedFrames := StrToIntDef(cbxMPMBF.Text, 0);
 
     FTilingEncoder.GlobalTilingQualityBasedTileCount := seQ.Value;
     FTilingEncoder.GlobalTilingTileCount := seTC.Value;
@@ -837,6 +845,9 @@ begin
 
    cbxPalSize.Text := IntToStr(FTilingEncoder.PaletteSize);
    cbxPalCount.Text := IntToStr(FTilingEncoder.PaletteCountSetting);
+
+   cbxMPRadius.Text := IntToStr(FTilingEncoder.MotionPredictRadius);
+   cbxMPMBF.Text := IntToStr(FTilingEncoder.MotionPredictMaxBufferedFrames);
 
    seQ.Value := FTilingEncoder.GlobalTilingQualityBasedTileCount;
    seTC.Value := FTilingEncoder.GlobalTilingTileCount;
