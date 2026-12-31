@@ -324,6 +324,8 @@ type
     IntraReducedTiles: PTileDynArray;
     IntraReducedTileIndexes: TIntegerDynArray2;
 
+    PSNRPenalties: TFloatDynArray;
+
     constructor Create(AParent: TTilingEncoder; AIndex: Integer);
     destructor Destroy; override;
 
@@ -336,6 +338,8 @@ type
 
     function GetUsedTileCount: Integer;
     procedure ResetTileMap(AKeepPalIdxs, AKeepMirrors: Boolean);
+
+    function GetUnpredictedTileCount: Integer;
 
     procedure GetPredictExtents(ARadius, ADY, ADX: Integer; out oxmn, oxmx, oymn, oymx: Integer);
 
@@ -351,6 +355,7 @@ type
     procedure Reconstruct(AMTPool: TMTPool);
     procedure PredictedBlit(AMTPool: TMTPool; AFrameBuffer: TFrameBuffer);
     procedure DirectBlit(AMTPool: TMTPool; const ABuffer: TByteDynArray2);
+    procedure IntraReduce(ATargetTileCount: Integer);
   end;
 
   TFrameArray =  array of TFrame;
@@ -393,7 +398,6 @@ type
     // encoder state variables
 
     FCS: TRTLCriticalSection;
-    FGlobalTilingThoroughness: Integer;
     FKeyFramesLeft: Integer;
     FReconstructPSNR: Double;
 
@@ -483,7 +487,6 @@ type
     procedure SetMotionPredictMaxBufferedFrames(AValue: Integer);
     procedure SetGlobalTilingQualityBasedTileCount(AValue: Double);
     procedure SetGlobalTilingTileCount(AValue: Integer);
-    procedure SetGlobalTilingThoroughness(AValue: Integer);
     procedure SetRenderFrameIndex(AValue: Integer);
     procedure SetRenderGammaValue(AValue: Double);
     procedure SetRenderMirrored(AValue: Boolean);
@@ -518,7 +521,7 @@ type
      ColorCpns: Integer; const APalette: TIntegerDynArray; ADCT: PDouble); inline; overload;
     procedure ComputeInvTilePsyVisFeatures(DCT: PDouble; Mode: TPsyVisMode; UseLAB: Boolean; ColorCpns: Integer; var ATile: TTile);
 
-    procedure ComputePalTilePsyVisFeatures(APalPixels: PByte; AFeatures: PSmallInt);
+    procedure ComputePalTilePsyVisFeatures(APalPixels: PByte; AFeatures: PDouble);
 
     generic procedure WaveletGS<T, PT>(Data: PT; Output: PT; dx, dy, depth: cardinal);
     generic procedure DeWaveletGS<T, PT>(wl: PT; pic: PT; dx, dy, depth: longint);
@@ -545,6 +548,10 @@ type
     procedure InitFrames(AFrameCount: Integer);
     procedure LoadInputVideo;
     procedure FindKeyFrames(AManualMode: Boolean);
+
+    function GRPSNR(x: Double; Data: Pointer): Double;
+    function SolveTileCount(ATileCount: Integer): TGRPSNRData;
+    procedure TransferTiles;
 
     procedure PrepareReconstruct(AKFIdx: Integer);
     procedure FinishReconstruct;
@@ -629,7 +636,6 @@ type
     property DitheringYliluoma2MixedColors: Integer read FDitheringYliluoma2MixedColors write SetDitheringYliluoma2MixedColors;
     property GlobalTilingTileCount: Integer read FGlobalTilingTileCount write SetGlobalTilingTileCount;
     property GlobalTilingQualityBasedTileCount: Double read FGlobalTilingQualityBasedTileCount write SetGlobalTilingQualityBasedTileCount;
-    property GlobalTilingThoroughness: Integer read FGlobalTilingThoroughness write SetGlobalTilingThoroughness;
     property MaxThreadCount: Integer read FMaxThreadCount write SetMaxThreadCount;
     property ShotTransMaxSecondsPerKF: Double read FShotTransMaxSecondsPerKF write SetShotTransMaxSecondsPerKF;
     property ShotTransMinSecondsPerKF: Double read FShotTransMinSecondsPerKF write SetShotTransMinSecondsPerKF;
@@ -1844,6 +1850,21 @@ begin
       TileMap[sy,sx].Reset(AKeepPalIdxs, AKeepMirrors);
 end;
 
+function TFrame.GetUnpredictedTileCount: Integer;
+var
+  sy, sx: Integer;
+  TMI: PTileMapItem;
+begin
+  Result := 0;
+  for sy := 0 to Encoder.FTileMapHeight - 1 do
+    for sx := 0 to Encoder.FTileMapWidth - 1 do
+    begin
+      TMI := @TileMap[sy, sx];
+
+      if not TMI^.IsPredicted then
+        Inc(Result);
+    end;
+end;
 
 procedure TFrame.GetPredictExtents(ARadius, ADY, ADX: Integer; out oxmn, oxmx, oymn, oymx: Integer);
 begin
@@ -2205,7 +2226,8 @@ end;
 
 procedure TFrame.AsyncLoadFromImage;
 var
-  iLAB, yx: Integer;
+  iDCT, iLAB, yx: Integer;
+  errAcc: Cardinal;
   HMirror, VMirror: Boolean;
   Tile: PTile;
   TMI: PTileMapItem;
@@ -2232,6 +2254,7 @@ begin
 
   // also handle tilemap H/V mirrors
 
+  SetLength(PSNRPenalties, Encoder.FTileMapSize);
   for yx := 0 to Encoder.FTileMapSize - 1 do
   begin
     Tile := FrameTiles[yx];
@@ -2252,7 +2275,12 @@ begin
     if VMirror then Encoder.VMirrorTile(Tile^);
 
     Encoder.ConvertToCpnPixels(Tile^, False, False, False, False, nil, CpnPixels);
-    Encoder.ComputeCpnPixelsPsyVisFeatures(CpnPixels, pvsPSNRHVS, cColorCpns, @PlainDCT[0]);
+    Encoder.ComputeCpnPixelsPsyVisFeatures(CpnPixels, pvsDCT, cColorCpns, @PlainDCT[0]);
+
+    errAcc := 0;
+    for iDCT := cTileDCTUndispersedCount to cTileDCTSize - 1 do
+      errAcc += Sqr(PlainDCT[iDCT]);
+    PSNRPenalties[yx] := Sqrt(Max(0, EuclideanToPSNR(errAcc)));
   end;
 
   // compress frame tiles to save memory
@@ -2319,6 +2347,116 @@ begin
     Exit;
 
   AMTPool.DoLocalProc(@DoXY, 0, Encoder.FTileMapSize - 1);
+end;
+
+procedure TFrame.IntraReduce(ATargetTileCount: Integer);
+var
+  YakmoDataset: TDoubleDynArray2;
+
+  procedure DoDCT(AIndex: PtrInt; AData: Pointer);
+  var
+    Tile: PTile;
+  begin
+    Tile := FrameTiles[AIndex];
+    Assert(Tile^.Active);
+
+    Encoder.ComputePalTilePsyVisFeatures(PByte(Tile^.GetPalPixelsPtr), @YakmoDataset[AIndex, 0]);
+  end;
+
+var
+  nbTiles, DSLen, sy, sx, iDS, iCluster, iDCT, bestIdx: Integer;
+  best, d: Double;
+
+  Tile: PTile;
+  TMI: PTileMapItem;
+  Yakmo: PYakmo;
+
+  DCTDouble: array[0 .. TParallelMiniBatchKMeans.CDCTVectorSize - 1] of Double;
+  YakmoCentroids: TDoubleDynArray2;
+  YakmoClusters: TIntegerDynArray;
+begin
+  AcquireFrameTiles;
+  try
+    DSLen := Encoder.FTileMapSize;
+
+    // compute frame tiles DCT
+
+    SetLength(YakmoDataset, DSLen, TParallelMiniBatchKMeans.CDCTVectorSize);
+    TMTPool.DoStandaloneLocalProc(@DoDCT, 0, DSLen - 1, Encoder.MaxThreadCount);
+
+    // reduce to TileCount tiles (use Yakmo KMeans)
+
+    DSLen := Length(YakmoDataset);
+    nbTiles := min(ATargetTileCount, DSLen);
+    SetLength(YakmoClusters, DSLen);
+    SetLength(YakmoCentroids, nbTiles, TParallelMiniBatchKMeans.CDCTVectorSize);
+
+    Yakmo := yakmo_create(nbTiles, 1, cYakmoMaxIterations, 1, 0, 0, 1);
+    try
+      yakmo_set_num_threads(Encoder.MaxThreadCount);
+
+      yakmo_load_train_data(Yakmo, Length(YakmoDataset), TParallelMiniBatchKMeans.CDCTVectorSize, PPDouble(@YakmoDataset[0]));
+      yakmo_train_on_data(Yakmo, @YakmoClusters[0]);
+      yakmo_get_centroids(Yakmo, PPDouble(@YakmoCentroids[0]));
+    finally
+      yakmo_destroy(Yakmo);
+    end;
+
+    // store centroid tiles
+
+    if Assigned(IntraReducedTiles) then
+      TTile.Array1DDispose(IntraReducedTiles);
+    IntraReducedTiles := TTile.Array1DNew(nbTiles, True, True);
+    SetLength(IntraReducedTileIndexes, Encoder.FTileMapHeight, Encoder.FTileMapWidth);
+
+    for iCluster := 0 to High(YakmoCentroids) do
+    begin
+      Tile := IntraReducedTiles[iCluster];
+
+      for iDCT := 0 to TParallelMiniBatchKMeans.CDCTVectorSize - 1 do
+        DCTDouble[iDCT] := NanDef(YakmoCentroids[iCluster, iDCT], 0.0);
+
+      best := Infinity;
+      bestIdx := -1;
+      Tile^.Active := True;
+      for iDS := 0 to High(YakmoClusters) do
+        if YakmoClusters[iDS] = iCluster then
+        begin
+          Inc(Tile^.UseCount);
+
+          d := CompareEuclidean(@YakmoDataset[iDS, 0], @DCTDouble[0], TParallelMiniBatchKMeans.CDCTVectorSize);
+
+          if d < best then
+          begin
+            best := d;
+            bestIdx := iDS;
+          end;
+        end;
+
+      if bestIdx >= 0 then
+        Tile^.CopyPalPixelsFrom(FrameTiles[bestIdx]^);
+    end;
+
+    // update tilemap / tile indexes
+
+    iDS := 0;
+    for sy := 0 to Encoder.FTileMapHeight - 1 do
+      for sx := 0 to Encoder.FTileMapWidth - 1 do
+      begin
+        TMI := @TileMap[sy, sx];
+        iCluster := YakmoClusters[iDS];
+
+        IntraReducedTileIndexes[sy, sx] := iCluster;
+
+        TMI^.IsPredicted := False;
+
+        Inc(iDS);
+      end;
+
+    WriteLn('KF: ', Index:8, ', TileCount: ', Length(IntraReducedTiles):8, ' /', ATargetTileCount:8);
+  finally
+    ReleaseFrameTiles;
+  end;
 end;
 
 { TTilingEncoder }
@@ -2708,196 +2846,209 @@ begin
   end;
 end;
 
-procedure TTilingEncoder.Reduce;
+function TTilingEncoder.GRPSNR(x: Double; Data: Pointer): Double;
 var
-  startTile, activeBinCount: Integer;
-  KMDataset: TByteDynArray2;
-  KMWeight: TCardinalDynArray;
-  KMBinCentroidDSIdx: TIntegerDynArray2;
-  KMBin: TByteDynArray;
-  KMBinSize: array[0 .. Sqr(cTileWidth) - 1] of Cardinal;
-  BinTileCount: array[0 .. Sqr(cTileWidth) - 1] of Cardinal;
+  GRData: PGRPSNRData absolute Data;
+  frmIdx, sy, sx, yx, kfffUPCSum, kfNewUTC, kfIdx: Integer;
+  isKFFF: Boolean;
+  meanErr: UInt64;
+  KFFFFactor: Double;
+  Frame: TFrame;
+  TMI: PTileMapItem;
+begin
+  meanErr := 0;
+  GRData^.MeanPSNR := 0.0;
+  GRData^.GlobalUnpredictedTileCount := 0;
+  FillDWord(GRData^.KFFFUnpredictedTileCount[0], Length(FKeyFrames), 0);
 
-  procedure DoKModes(ABin: Integer);
-  var
-    BinDataset: TParallelMiniBatchKMeans.TDCTVectorDynArray;
-    BinCentroids: TParallelMiniBatchKMeans.TDCTVectorDynArray;
-    BinDSIdx: TIntegerDynArray;
-
-    procedure DoCentroids(AIndex: PtrInt; AData: Pointer);
-    var
-      iBinDS, bestBinDSIdx: Integer;
-      bestDist, dist: Double;
-      pLine: PSmallInt;
-    begin
-      pLine := @BinCentroids[AIndex, 0];
-      bestDist := Infinity;
-      bestBinDSIdx := -1;
-      for iBinDS := 0 to KMBinSize[ABin] - 1 do
-      begin
-        dist := TParallelMiniBatchKMeans.CompareEuclideanDCTPtr_asm(pLine, @BinDataset[iBinDS, 0]);
-        if dist < bestDist then
-        begin
-          bestDist := dist;
-          bestBinDSIdx := iBinDS;
-        end;
-      end;
-
-      KMBinCentroidDSIdx[ABin, AIndex] := BinDSIdx[bestBinDSIdx];
-    end;
-
-  var
-    iBinDS, iDS: Integer;
-    MBKM: TParallelMiniBatchKMeans;
-    BinWeight: TCardinalDynArray;
-    Tag: String;
+  for frmIdx := 0 to High(FFrames) do
   begin
-    if (KMBinSize[ABin] = 0) or (BinTileCount[ABin] = 0) then
-      Exit;
+    Frame := FFrames[frmIdx];
+    kfIdx := Frame.PKeyFrame.Index;
+    isKFFF := Frame.Index = Frame.PKeyFrame.StartFrame;
 
-    Tag := Format('Bin: %2d Size: %9d TileCount: %6d ', [ABin, KMBinSize[ABin], BinTileCount[ABin]]);
-
-    Write(Tag, #13);
-
-    SetLength(BinDataset, KMBinSize[ABin]);
-    SetLength(BinWeight, KMBinSize[ABin]);
-    SetLength(BinDSIdx, KMBinSize[ABin]);
-
-    iBinDS := 0;
-    for iDS := 0 to High(KMDataset) do
-      if (KMBin[iDS] = ABin) and (KMWeight[iDS] > 0) then
+    yx := 0;
+    for sy := 0 to FTileMapHeight - 1 do
+      for sx := 0 to FTileMapWidth - 1 do
       begin
-        ComputePalTilePsyVisFeatures(@KMDataset[iDS, 0], @BinDataset[iBinDS, 0]);
-        BinDSIdx[iBinDS] := iDS;
-        BinWeight[iBinDS] := KMWeight[iDS];
-        Inc(iBinDS);
-      end;
-    Assert(iBinDS = KMBinSize[ABin]);
+        TMI := @Frame.TileMap[sy, sx];
 
-    if BinTileCount[ABin] < KMBinSize[ABin] then
+        // trim high (unfit) Errors
+
+        if TMI^.Error < PSNRToEuclidean(Max(0.0, x - Frame.PSNRPenalties[yx])) then
+        begin
+          TMI^.IsPredicted := True;
+          meanErr += TMI^.Error;
+        end
+        else
+        begin
+          TMI^.IsPredicted := False;
+          Inc(GRData^.GlobalUnpredictedTileCount);
+          Inc(GRData^.KFFFUnpredictedTileCount[kfIdx], Ord(isKFFF));
+        end;
+
+        Inc(yx);
+      end;
+  end;
+
+  meanErr := iDivDef(meanErr, Length(FFrames) * FTileMapSize - GRData^.GlobalUnpredictedTileCount, 0);
+  GRData^.MeanPSNR := EuclideanToPSNR(meanErr);
+
+  kfffUPCSum := SumInt(GRData^.KFFFUnpredictedTileCount);
+
+  KFFFFactor := DivDef(EqualQualityTileCount(kfffUPCSum), EqualQualityTileCount(GRData^.GlobalUnpredictedTileCount), 1.0);
+  GRData^.KFFFGrowFactor := DivDef(GRData^.GlobalUnpredictedTileCount * KFFFFactor, kfffUPCSum, 1.0);
+
+  for kfIdx := 0 to High(FKeyFrames) do
+  begin
+    kfNewUTC := EnsureRange(Ceil(GRData^.KFFFUnpredictedTileCount[kfIdx] * GRData^.KFFFGrowFactor), 2, FTileMapSize);
+    GRData^.GlobalUnpredictedTileCount += kfNewUTC - GRData^.KFFFUnpredictedTileCount[kfIdx];
+  end;
+
+  WriteLn('Threshold: ', x:9:3, ', Mean PSNR: ', GRData^.MeanPSNR:9:3, ', TileCount: ', GRData^.GlobalUnpredictedTileCount:8);
+
+  if GRData^.OnTileCount then
+    Result := GRData^.GlobalUnpredictedTileCount
+  else
+    Result := GRData^.MeanPSNR;
+end;
+
+function TTilingEncoder.SolveTileCount(ATileCount: Integer): TGRPSNRData;
+begin
+  Result.OnTileCount := True;
+  Result.MeanPSNR := 0;
+  Result.GlobalUnpredictedTileCount := 0;
+  SetLength(Result.KFFFUnpredictedTileCount, Length(FKeyFrames));
+  GoldenRatioSearch(@GRPSNR, 0.0, cBestPSNR, ATileCount, cPSNRPrecision, 0.5, @Result);
+end;
+
+procedure TTilingEncoder.TransferTiles;
+var
+  doneFrameCount: Integer;
+  newTIdx: Integer;
+
+  procedure DoTransfer(AIndex: PtrInt; AData: Pointer);
+  var
+    tIdx, sx, sy, irBaseTIdx: Integer;
+    Frame: TFrame;
+    Tile: PTile;
+    TMI: PTileMapItem;
+  begin
+    Frame := FFrames[AIndex];
+
+    if Assigned(Frame.IntraReducedTiles) then
     begin
-      MBKM := TParallelMiniBatchKMeans.Create(BinDataset, BinWeight, BinTileCount[ABin], FTileMapSize, MaxThreadCount, False, Tag);
-      try
-        MBKM.Run;
+      irBaseTIdx := InterLockedExchangeAdd(newTIdx, Length(Frame.IntraReducedTiles));
 
-        SetLength(KMBinCentroidDSIdx[ABin], BinTileCount[ABin]);
-        BinCentroids := MBKM.Centroids;
-        MBKM.MTPool.DoLocalProc(@DoCentroids, 0, BinTileCount[ABin] - 1);
-      finally
-        MBKM.Free;
+      for tIdx := 0 to High(Frame.IntraReducedTiles) do
+      begin
+        Tile := Tiles[tIdx + irBaseTIdx];
+        Tile^.CopyFrom(Frame.IntraReducedTiles[tIdx]^);
       end;
+
+      for sy := 0 to FTileMapHeight - 1 do
+        for sx := 0 to FTileMapWidth - 1 do
+        begin
+          TMI := @Frame.TileMap[sy, sx];
+
+          TMI^.TileIdx := Frame.IntraReducedTileIndexes[sy, sx] + irBaseTIdx;
+        end;
     end
     else
     begin
-      KMBinCentroidDSIdx[ABin] := Copy(BinDSIdx);
-      WriteLn;
+      Frame.AcquireFrameTiles;
+      try
+        for sy := 0 to FTileMapHeight - 1 do
+          for sx := 0 to FTileMapWidth - 1 do
+          begin
+            TMI := @Frame.TileMap[sy, sx];
+
+            if not TMI^.IsPredicted then
+            begin
+              tIdx := InterLockedExchangeAdd(newTIdx, 1);
+
+              Tile := Tiles[tIdx];
+              Tile^.CopyFrom(Frame.FrameTiles[sy * FTileMapWidth + sx]^);
+
+              TMI^.TileIdx := tIdx;
+            end
+            else
+            begin
+              TMI^.TileIdx := -1;
+            end;
+          end;
+
+        Write(InterLockedIncrement(doneFrameCount):8, ' / ', Length(FFrames):8, #13);
+
+      finally
+        Frame.ReleaseFrameTiles;
+      end;
     end;
   end;
 
 var
-  di, FTIdx, iFrm, iDS, iCentroid, sy, sx, iBin, actualTileCount, activeDSSize: Integer;
-  statsAcc, acc: UInt64;
+  frmIdx, tileCount: Integer;
   Frame: TFrame;
-  Tile: PTile;
-  binStats: array[0 .. Sqr(cTileWidth) - 1] of UInt64;
+begin
+  tileCount := 0;
+  for frmIdx := 0 to High(FFrames) do
+  begin
+    Frame := FFrames[frmIdx];
+
+    if Length(Frame.IntraReducedTiles) <> 0 then
+      tileCount += Length(Frame.IntraReducedTiles)
+    else
+      tileCount += Frame.GetUnpredictedTileCount;
+  end;
+
+  TTile.Array1DDispose(FTiles);
+  FTiles := TTile.Array1DNew(tileCount, True, True);
+
+  doneFrameCount := 0;
+  newTIdx := 0;
+
+  TMTPool.DoStandaloneLocalProc(@DoTransfer, 0, High(FFrames), MaxThreadCount);
+
+  Assert(newTIdx = tileCount);
+
+  WriteLn('TransferTiles:', Length(Tiles):12, ' / ', Length(FFrames) * FTileMapSize:12,  ' transfered tiles, (', Length(Tiles) * 100.0 / (Length(FFrames) * FTileMapSize):4:3, '%)');
+end;
+
+procedure TTilingEncoder.Reduce;
+var
+  kfIdx: Integer;
+  GRPSNRData: TGRPSNRData;
+  KF: TKeyFrame;
+  Frame: TFrame;
 begin
   if Length(FFrames) = 0 then
     Exit;
 
   ProgressRedraw(0, '', esReduce);
 
-  FillChar(KMBinSize, SizeOf(KMBinSize), 0);
-  FillChar(BinTileCount, SizeOf(BinTileCount), 0);
-  SetLength(KMDataset, Length(FFrames) * FTileMapSize, Sqr(cTileWidth));
-  SetLength(KMWeight, Length(KMDataset));
-  SetLength(KMBin, Length(KMDataset));
+  GRPSNRData := SolveTileCount(FGlobalTilingTileCount);
 
-  activeDSSize := 0;
-  di := 0;
-  for iFrm := 0 to High(FFrames) do
+  ProgressRedraw(1, 'Solve');
+
+  WriteLn('KF first frame tile count grow factor: ', GRPSNRData.KFFFGrowFactor:9:3);
+
+  for kfIdx := 0 to High(FKeyFrames) do
   begin
-    Frame := FFrames[iFrm];
+    KF := FKeyFrames[kfIdx];
+    Frame := FFrames[KF.StartFrame];
 
-    Frame.AcquireFrameTiles;
-    try
-      for sy := 0 to FTileMapHeight - 1 do
-        for sx := 0 to FTileMapWidth - 1 do
-        begin
-          FTIdx := sy * FTileMapWidth + sx;
-          Move(Frame.FrameTiles[FTIdx]^.GetPalPixelsPtr^[0, 0], KMDataset[di, 0], SizeOf(TPalPixels));
-          KMWeight[di] := Floor(Sqrt(Frame.TileMap[sy, sx].Error));
-          KMBin[di] := (GetTileHighestSameIndexCount(Frame.FrameTiles[FTIdx]^) - 1) shr FGlobalTilingThoroughness;
-          Inc(KMBinSize[KMBin[di]], Ord(KMWeight[di] > 0));
-          Inc(activeDSSize, Ord(KMWeight[di] > 0));
-          Inc(di);
-        end;
-    finally
-      Frame.ReleaseFrameTiles;
-    end;
-
-    Write(iFrm + 1:8, ' / ', Length(FFrames):8, #13);
-  end;
-  Assert(di = Length(KMDataset));
-  WriteLn;
-
-  statsAcc := 0;
-  for iBin := 0 to Sqr(cTileWidth) - 1 do
-  begin
-    acc := 0;
-    for iDS := 0 to High(KMDataset) do
-      if KMBin[iDS] = iBin then
-        acc += KMWeight[iDS];
-
-    binStats[iBin] := acc;
-    statsAcc += acc;
-  end;
-  actualTileCount := 0;
-  activeBinCount := 0;
-  for iBin := 0 to Sqr(cTileWidth) - 1 do
-    if KMBinSize[iBin] > 0 then
-    begin
-      BinTileCount[iBin] := EnsureRange(binStats[iBin] * FGlobalTilingTileCount div statsAcc, 1, KMBinSize[iBin]);
-      actualTileCount += BinTileCount[iBin];
-      Inc(activeBinCount);
-    end;
-
-  ProgressRedraw(1, 'BuildDataset');
-
-  WriteLn('Bin: ', activeBinCount:2, ' Size: ', activeDSSize:9, ' TileCount: ', actualTileCount:6, ' (all)');
-
-  yakmo_set_num_threads(MaxThreadCount);
-  SetLength(KMBinCentroidDSIdx, Sqr(cTileWidth));
-  for iBin := 0 to Sqr(cTileWidth) - 1 do
-    DoKModes(iBin);
-
-  ProgressRedraw(2, 'Reduce');
-
-  TTile.Array1DDispose(FTiles);
-  FTiles := TTile.Array1DNew(actualTileCount, True, True);
-
-  startTile := 0;
-  for iBin := 0 to Sqr(cTileWidth) - 1 do
-  begin
-    for iCentroid := 0 to High(KMBinCentroidDSIdx[iBin]) do
-    begin
-      Tile := FTiles[startTile + iCentroid];
-
-      Tile^.Active := True;
-      Tile^.UseCount := 1;
-
-      Move(KMDataset[KMBinCentroidDSIdx[iBin, iCentroid], 0], Tile^.GetPalPixelsPtr^[0, 0], SizeOf(TPalPixels));
-    end;
-
-    startTile += Length(KMBinCentroidDSIdx[iBin]);
+    Frame.IntraReduce(Max(2, Ceil(GRPSNRData.KFFFUnpredictedTileCount[kfIdx] * GRPSNRData.KFFFGrowFactor)));
   end;
 
-  ProgressRedraw(3, 'BuildTiles');
+  ProgressRedraw(2, 'KeyFrameFirstFrameReduce');
 
+  TransferTiles;
   MakeTilesUnique(False);
   ReindexTiles(False);
 
-  ProgressRedraw(4, 'Reindex');
+  ProgressRedraw(3, 'TransferTiles');
 end;
+
 
 procedure TTilingEncoder.Reconstruct;
 var
@@ -3708,12 +3859,6 @@ begin
     FGlobalTilingTileCount := max(FGlobalTilingTileCount, 0);
 end;
 
-procedure TTilingEncoder.SetGlobalTilingThoroughness(AValue: Integer);
-begin
-  if FGlobalTilingThoroughness = AValue then Exit;
-  FGlobalTilingThoroughness := EnsureRange(AValue, 0, cTileWidthBits * 2);
-end;
-
 procedure TTilingEncoder.ConvertToCpnPixels(const ATile: TTile; FromPal, UseLAB, VMirror, HMirror: Boolean; const APalette: TIntegerDynArray; out ACpnPixels: TCpnPixels);
 
   procedure ToCpn(col, x, y: Integer);
@@ -3885,7 +4030,7 @@ begin
       ATile.RGBPixels[y, x] := FromCpn(x, y);
 end;
 
-procedure TTilingEncoder.ComputePalTilePsyVisFeatures(APalPixels: PByte; AFeatures: PSmallInt);
+procedure TTilingEncoder.ComputePalTilePsyVisFeatures(APalPixels: PByte; AFeatures: PDouble);
 var
   iPx, iModa: Integer;
   CpnPixels: array[0 .. Sqr(cTileWidth) - 1] of Double;
@@ -3901,10 +4046,7 @@ begin
 
   for iPx := 0 to Sqr(cTileWidth) - 1 do
     for iModa := 0 to FPaletteSize - 1 do
-    begin
-      Assert(InRange(Line[iModa * Sqr(cTileWidth) + iPx], Low(SmallInt), High(SmallInt)));
-      AFeatures[iPx * FPaletteSize + iModa] := EnsureRange(Round(Line[iModa * Sqr(cTileWidth) + iPx]), Low(SmallInt), High(SmallInt));
-    end;
+      AFeatures[iPx * FPaletteSize + iModa] := Line[iModa * Sqr(cTileWidth) + iPx];
 end;
 
 // from https://lists.freepascal.org/pipermail/fpc-announce/2006-September/000508.html
@@ -5084,7 +5226,6 @@ begin
 
     ini.WriteFloat('GlobalTiling', 'GlobalTilingQualityBasedTileCount', GlobalTilingQualityBasedTileCount);
     ini.WriteInteger('GlobalTiling', 'GlobalTilingTileCount', GlobalTilingTileCount);
-    ini.WriteInteger('GlobalTiling', 'GlobalTilingThoroughness', GlobalTilingThoroughness);
 
     ini.WriteInteger('Dither', 'PaletteSize', PaletteSize);
     ini.WriteInteger('Dither', 'PaletteCount', PaletteCountSetting);
@@ -5125,7 +5266,6 @@ begin
 
     GlobalTilingQualityBasedTileCount := ini.ReadFloat('GlobalTiling', 'GlobalTilingQualityBasedTileCount', GlobalTilingQualityBasedTileCount);
     GlobalTilingTileCount := ini.ReadInteger('GlobalTiling', 'GlobalTilingTileCount', GlobalTilingTileCount); // after GlobalTilingQualityBasedTileCount because has priority
-    GlobalTilingThoroughness := ini.ReadInteger('GlobalTiling', 'GlobalTilingThoroughness', GlobalTilingThoroughness);
 
     PaletteSize := ini.ReadInteger('Dither', 'PaletteSize', PaletteSize);
     PaletteCountSetting := ini.ReadInteger('Dither', 'PaletteCount', PaletteCountSetting);
@@ -5171,7 +5311,6 @@ begin
 
   GlobalTilingQualityBasedTileCount := 10.0;
   GlobalTilingTileCount := 0; // after GlobalTilingQualityBasedTileCount because has priority
-  GlobalTilingThoroughness := 2;
 
   DitheringMode := pvsWeightedSpeDCT;
   DitheringUseThomasKnoll := False;

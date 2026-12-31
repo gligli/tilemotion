@@ -136,11 +136,11 @@ object MainForm: TMainForm
       PopupMenu = pmProcesses
       object gbMain: TGroupBox
         Left = 8
-        Height = 276
+        Height = 244
         Top = 4
         Width = 988
         Caption = 'Main options'
-        ClientHeight = 256
+        ClientHeight = 224
         ClientWidth = 984
         TabOrder = 0
         object edOutput: TEdit
@@ -190,7 +190,7 @@ object MainForm: TMainForm
           Left = 8
           Height = 15
           Top = 29
-          Width = 93
+          Width = 94
           Caption = 'Output (GTM file)'
           ParentColor = False
         end
@@ -222,7 +222,7 @@ object MainForm: TMainForm
         object Label12: TLabel
           Left = 8
           Height = 15
-          Top = 196
+          Top = 160
           Width = 271
           Caption = 'Palettes layout (higher -> more colors) (count; size)'
           ParentColor = False
@@ -230,7 +230,7 @@ object MainForm: TMainForm
         object cbxPalSize: TComboBox
           Left = 411
           Height = 23
-          Top = 192
+          Top = 156
           Width = 64
           DropDownCount = 20
           ItemHeight = 15
@@ -240,13 +240,13 @@ object MainForm: TMainForm
             '8'
             '15'
           )
-          TabOrder = 11
+          TabOrder = 10
           OnChange = UpdateGUI
         end
         object cbxPalCount: TComboBox
           Left = 346
           Height = 23
-          Top = 192
+          Top = 156
           Width = 64
           DropDownCount = 20
           ItemHeight = 15
@@ -255,7 +255,7 @@ object MainForm: TMainForm
             '2'
             '4'
           )
-          TabOrder = 10
+          TabOrder = 9
           OnChange = UpdateGUI
         end
         object cbxCropping: TComboBox
@@ -281,7 +281,7 @@ object MainForm: TMainForm
         object Label18: TLabel
           Left = 8
           Height = 15
-          Top = 232
+          Top = 196
           Width = 321
           Caption = 'Motion prediction (higher -> slower) (radius; frame distance)'
           ParentColor = False
@@ -289,7 +289,7 @@ object MainForm: TMainForm
         object cbxMPRadius: TComboBox
           Left = 346
           Height = 23
-          Top = 228
+          Top = 192
           Width = 64
           DropDownCount = 20
           ItemHeight = 15
@@ -304,13 +304,13 @@ object MainForm: TMainForm
             '128'
           )
           ReadOnly = True
-          TabOrder = 12
+          TabOrder = 11
           OnChange = UpdateGUI
         end
         object cbxMPMBF: TComboBox
           Left = 411
           Height = 23
-          Top = 228
+          Top = 192
           Width = 64
           DropDownCount = 20
           ItemHeight = 15
@@ -319,7 +319,7 @@ object MainForm: TMainForm
           )
           ReadOnly = True
           Style = csDropDownList
-          TabOrder = 13
+          TabOrder = 12
           OnChange = UpdateGUI
         end
         object Label14: TLabel
@@ -352,32 +352,11 @@ object MainForm: TMainForm
           Value = 200000000
           OnChange = UpdateGUI
         end
-        object Label16: TLabel
-          Left = 8
-          Height = 15
-          Top = 160
-          Width = 221
-          Caption = 'Tile reduction thoroughness (fast -> slow)'
-          ParentColor = False
-        end
-        object tbThor: TTrackBar
-          Left = 346
-          Height = 24
-          Top = 156
-          Width = 161
-          Max = 6
-          Position = 0
-          ShowSelRange = False
-          OnChange = UpdateGUI
-          Color = 3487029
-          ParentColor = False
-          TabOrder = 9
-        end
       end
       object gbCPU: TGroupBox
         Left = 8
         Height = 58
-        Top = 493
+        Top = 465
         Width = 988
         Caption = 'Computing options'
         ClientHeight = 38
@@ -387,7 +366,7 @@ object MainForm: TMainForm
           Left = 8
           Height = 15
           Top = 8
-          Width = 240
+          Width = 239
           Caption = 'Maximum CPU cores used for multithreading'
           ParentColor = False
         end
@@ -406,7 +385,7 @@ object MainForm: TMainForm
       object gbAdvanced: TGroupBox
         Left = 8
         Height = 206
-        Top = 284
+        Top = 253
         Width = 988
         Caption = 'Advanced options'
         ClientHeight = 186
@@ -443,7 +422,7 @@ object MainForm: TMainForm
           Left = 8
           Height = 15
           Top = 122
-          Width = 161
+          Width = 160
           Caption = 'Yliluoma 2 mixed colors count'
           ParentColor = False
         end
@@ -471,7 +450,7 @@ object MainForm: TMainForm
           Left = 8
           Height = 15
           Top = 8
-          Width = 207
+          Width = 206
           Caption = 'Keyframes length (seconds) (min; max)'
           ParentColor = False
         end
@@ -689,7 +668,7 @@ object MainForm: TMainForm
     Left = 264
     Height = 15
     Top = 12
-    Width = 12
+    Width = 13
     Caption = 'To'
     ParentColor = False
   end

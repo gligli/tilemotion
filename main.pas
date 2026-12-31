@@ -50,7 +50,6 @@ type
     Label13: TLabel;
     Label14: TLabel;
     Label15: TLabel;
-    Label16: TLabel;
     Label17: TLabel;
     Label18: TLabel;
     Label20: TLabel;
@@ -90,7 +89,6 @@ type
     seQ: TFloatSpinEdit;
     seStartFrame: TSpinEdit;
     seVisGamma: TFloatSpinEdit;
-    tbThor: TTrackBar;
     tiTrackbar: TTimer;
     tsTilesPal: TTabSheet;
     To1: TLabel;
@@ -761,7 +759,6 @@ begin
 
     FTilingEncoder.GlobalTilingQualityBasedTileCount := seQ.Value;
     FTilingEncoder.GlobalTilingTileCount := seTC.Value;
-    FTilingEncoder.GlobalTilingThoroughness := tbThor.Position;
 
     FTilingEncoder.DitheringMode := TPsyVisMode(PtrInt(cbxDitheringMode.Items.Objects[Max(0, cbxDitheringMode.ItemIndex)]));
     FTilingEncoder.DitheringYliluoma2MixedColors := StrToIntDef(cbxYilMix.Text, 1);
@@ -851,7 +848,6 @@ begin
 
    seQ.Value := FTilingEncoder.GlobalTilingQualityBasedTileCount;
    seTC.Value := FTilingEncoder.GlobalTilingTileCount;
-   tbThor.Position := FTilingEncoder.GlobalTilingThoroughness;
 
    cbxDitheringMode.ItemIndex := cbxDitheringMode.Items.IndexOfObject(TObject(PtrInt(Ord(FTilingEncoder.DitheringMode))));
    chkUseTK.Checked := FTilingEncoder.DitheringUseThomasKnoll;
