@@ -556,7 +556,6 @@ type
     procedure PrepareReconstruct(AKFIdx: Integer);
     procedure FinishReconstruct;
 
-    function MinimizeOP(const x: TDoubleDynArray; data: Pointer): Double;
     procedure OptimizePalettes;
 
     procedure ReindexTiles(OnRGBPixels: Boolean);
@@ -4471,140 +4470,115 @@ begin
   Assert(not Assigned(KF) or (KF.EndFrame = High(FFrames)));
 end;
 
-type
-  TMinimizeOPData = record
-    CurKFIdx: Integer;
-    CurPalIdx: Integer;
-    MeanR, MeanG, MeanB: Int64;
-    PalR, PalG, PalB: array[0 .. Sqr(cTileWidth) - 1] of Int64;
-    InnerPerm: TIndexWeightList;
-    NewPal: TIntegerDynArray3;
-  end;
-
-
-function ComparePerms(const Item1,Item2:PIndexWeight):Integer;
-begin
-  Result := CompareValue(Item1^.Weight * 1000.0 + Item1^.Index, Item2^.Weight * 1000.0 + Item2^.Index);
-end;
-
-function TTilingEncoder.MinimizeOP(const x: TDoubleDynArray; data: Pointer): Double;
-var
-  PData: ^TMinimizeOPData absolute data;
-  StdDevR, StdDevG, StdDevB: UInt64;
-  colIdx, col: Integer;
-  r, g, b: Byte;
-begin
-  // from rank to palette
-
-  PData^.InnerPerm[0]^.Index := 0;
-  PData^.InnerPerm[0]^.Weight := 0.0;
-  for colIdx := 1 to FPaletteSize - 1 do
-  begin
-    PData^.InnerPerm[colIdx]^.Index := colIdx;
-    PData^.InnerPerm[colIdx]^.Weight := x[colIdx - 1];
-  end;
-
-  PData^.InnerPerm.Sort(@ComparePerms);
-
-  // try to maximize accumulated palette standard deviation
-  // rationale: the less samey it is, the better the colors pair with each other across palette
-
-  StdDevR := 0;
-  StdDevG := 0;
-  StdDevB := 0;
-  for colIdx := 0 to FPaletteSize - 1 do
-  begin
-    col := FKeyFrames[PData^.CurKFIdx].Palettes[PData^.CurPalIdx].PaletteRGB[PData^.InnerPerm[colIdx]^.Index];
-    FromRGB(col, r, g, b);
-
-    PData^.NewPal[PData^.CurKFIdx, PData^.CurPalIdx, colIdx] := col;
-
-    StdDevR += Sqr(PData^.PalR[colIdx] + r - PData^.MeanR);
-    StdDevG += Sqr(PData^.PalG[colIdx] + g - PData^.MeanG);
-    StdDevB += Sqr(PData^.PalB[colIdx] + b - PData^.MeanB);
-  end;
-
-  Result := (cRedMul * Sqrt(StdDevR / FPaletteSize) +
-             cGreenMul * Sqrt(StdDevG / FPaletteSize) +
-             cBlueMul * Sqrt(StdDevB / FPaletteSize)) / cLumaDiv;
-
-  Result := -Result;
-end;
-
 procedure TTilingEncoder.OptimizePalettes;
 var
-  f: TDoubleDynArray;
-  MeanR, MeanG, MeanB: Int64;
-  NewPal: TIntegerDynArray3;
+  Bests: TDoubleDynArray2;
+  BestsColIdx1, BestsColIdx2: TIntegerDynArray2;
+  MeanR, MeanG, MeanB: Double;
 
   procedure DoPal(AIndex: PtrInt; AData: Pointer);
   var
-    Data: TMinimizeOPData;
-    x: TDoubleDynArray;
-    kfIdx, palIdx, colIdx: Integer;
-    iw: PIndexWeight;
+    iKF, iPal, iCol, colIdx1, colIdx2, uc, palIdx, kfIdx: Integer;
     r, g, b: Byte;
+    rr, gg, bb: UInt64;
+    best, v, StdDevR, StdDevG, StdDevB: Double;
+    bestColIdx1, bestColIdx2: Integer;
+    KF: TKeyFrame;
+
+    InnerPerm: array[0 .. Sqr(cTileWidth) - 1] of Integer;
+    PalR, PalG, PalB: array[0 .. Sqr(cTileWidth) - 1] of UInt64;
   begin
-    SetLength(x, FPaletteSize - 1);
-    for colIdx := 1 to FPaletteSize - 1 do
-      x[colIdx - 1] := colIdx;
-
-    Data.MeanR := MeanR;
-    Data.MeanG := MeanG;
-    Data.MeanB := MeanB;
-    Data.NewPal := NewPal;
-
-    DivMod(AIndex, FPaletteCountSetting, Data.CurKFIdx, Data.CurPalIdx);
-
-    Data.InnerPerm := TIndexWeightList.Create;
-    for colIdx := 0 to FPaletteSize - 1 do
-    begin
-      New(iw);
-      Data.InnerPerm.Add(iw);
-    end;
-    try
+    DivMod(AIndex, FPaletteCountSetting, kfIdx, palIdx);
 
     // accumulate the whole palette except the one that will be permutated
 
-    FillQWord(Data.PalR[0], FPaletteSize, 0);
-    FillQWord(Data.PalG[0], FPaletteSize, 0);
-    FillQWord(Data.PalB[0], FPaletteSize, 0);
-
-    for kfIdx := 0 to High(FKeyFrames) do
-      for palIdx := 0 to FPaletteCountSetting - 1 do
-        if (kfIdx <> Data.CurKFIdx) or (palIdx <> Data.CurPalIdx) then
+    FillQWord(PalR[0], FPaletteSize, 0);
+    FillQWord(PalG[0], FPaletteSize, 0);
+    FillQWord(PalB[0], FPaletteSize, 0);
+    for iKF := 0 to High(FKeyFrames) do
+    begin
+      KF := FKeyFrames[iKF];
+      for iPal := 0 to FPaletteCountSetting - 1 do
+        if not ((iPal = palIdx) and (iKF = kfIdx)) then
         begin
-          for colIdx := 0 to FPaletteSize - 1 do
-          begin
-            FromRGB(FKeyFrames[kfIdx].Palettes[palIdx].PaletteRGB[colIdx], r, g, b);
+          uc := KF.Palettes[iPal].UseCount;
 
-            Data.PalR[colIdx] += r;
-            Data.PalG[colIdx] += g;
-            Data.PalB[colIdx] += b;
-          end;
+          for iCol := 0 to FPaletteSize - 1 do
+            begin
+              FromRGB(KF.Palettes[iPal].PaletteRGB[iCol], r, g, b);
+              PalR[iCol] += r * uc;
+              PalG[iCol] += g * uc;
+              PalB[iCol] += b * uc;
+            end;
         end;
 
-    // use Powell's method to try permutations in the current palette
-
-    PowellMinimize(@MinimizeOP, x, FPaletteSize * cInvPhi, 0.0, 0.0, MaxInt, @Data);
-
-    f[AIndex] := -MinimizeOP(x, @Data);
-
-    finally
-      for colIdx := 0 to FPaletteSize - 1 do
-        Dispose(Data.InnerPerm[colIdx]);
-      Data.InnerPerm.Free;
+    // try all permutations in the current palette
     end;
+
+    best := 0;
+    bestColIdx1 := -1;
+    bestColIdx2 := -1;
+
+    uc := FKeyFrames[kfIdx].Palettes[palIdx].UseCount;
+    for iCol := 0 to FPaletteSize - 1 do
+      InnerPerm[iCol] := iCol;
+
+    for colIdx1 := 0 to FPaletteSize - 1 do
+      for colIdx2 := colIdx1 + 1 to FPaletteSize - 1 do
+      begin
+        Exchange(InnerPerm[colIdx1], InnerPerm[colIdx2]);
+
+        // try to maximize accumulated palette standard deviation
+        // rationale: the less samey it is, the better the colors pair with each other across palette
+
+        StdDevR := 0;
+        StdDevG := 0;
+        StdDevB := 0;
+        for iPal := 0 to FPaletteSize - 1 do
+        begin
+          FromRGB(FKeyFrames[kfIdx].Palettes[palIdx].PaletteRGB[InnerPerm[iPal]], r, g, b);
+
+          rr := r * uc + PalR[iPal];
+          gg := g * uc + PalG[iPal];
+          bb := b * uc + PalB[iPal];
+
+          StdDevR += Sqr(rr - MeanR);
+          StdDevG += Sqr(gg - MeanG);
+          StdDevB += Sqr(bb - MeanB);
+        end;
+        StdDevR := Sqrt(StdDevR / FPaletteSize);
+        StdDevG := Sqrt(StdDevG / FPaletteSize);
+        StdDevB := Sqrt(StdDevB / FPaletteSize);
+
+        v := cRedMul * StdDevR + cGreenMul * StdDevG + cBlueMul * StdDevB;
+
+        if v > best then
+        begin
+          best := v;
+          bestColIdx1 := colIdx1;
+          bestColIdx2 := colIdx2;
+        end;
+
+        // "repair" what was changed
+        Exchange(InnerPerm[colIdx1], InnerPerm[colIdx2]);
+      end;
+
+    Bests[kfIdx, palIdx] := best;
+    BestsColIdx1[kfIdx, palIdx] := bestColIdx1;
+    BestsColIdx2[kfIdx, palIdx] := bestColIdx2;
   end;
 
 var
-  kfIdx, palIdx, colIdx, iteration: Integer;
-  fSum, prevFSum: Double;
+  iteration, kfIdx, palIdx, colIdx, uc: Integer;
   r, g, b: Byte;
+  best, prevBest: Double;
+  bestPalIdx, bestKFIdx, bestColIdx1, bestColIdx2: Integer;
+  KF: TKeyFrame;
   MTPool: TMTPool;
 begin
-  SetLength(f, Length(FKeyFrames) * FPaletteCountSetting);
-  SetLength(NewPal, Length(FKeyFrames), FPaletteCountSetting, FPaletteSize);
+  SetLength(Bests, Length(FKeyFrames), FPaletteCountSetting);
+  SetLength(BestsColIdx1, Length(FKeyFrames), FPaletteCountSetting);
+  SetLength(BestsColIdx2, Length(FKeyFrames), FPaletteCountSetting);
 
   // mean of all palette colors
 
@@ -4613,48 +4587,63 @@ begin
   MeanB := 0;
 
   for kfIdx := 0 to High(FKeyFrames) do
+  begin
+    KF := FKeyFrames[kfIdx];
+
     for palIdx := 0 to FPaletteCountSetting - 1 do
+    begin
+      uc := KF.Palettes[palIdx].UseCount;
+
       for colIdx := 0 to FPaletteSize - 1 do
       begin
-        FromRGB(FKeyFrames[kfIdx].Palettes[palIdx].PaletteRGB[colIdx], r, g, b);
+        FromRGB(KF.Palettes[palIdx].PaletteRGB[colIdx], r, g, b);
 
-        MeanR += r;
-        MeanG += g;
-        MeanB += b;
+        MeanR += r * uc;
+        MeanG += g * uc;
+        MeanB += b * uc;
       end;
+    end;
+  end;
 
-  MeanR := MeanR div FPaletteSize;
-  MeanG := MeanG div FPaletteSize;
-  MeanB := MeanB div FPaletteSize;
+  MeanR /= FPaletteSize;
+  MeanG /= FPaletteSize;
+  MeanB /= FPaletteSize;
 
-  iteration := 0;
-  prevFSum := 0;
-  fSum := 0;
-
-  // stepwise algorithm (each palette being optimized alone, needs iterations to attain global optimum)
+  // stepwise algorithm on palette colors permutations
 
   MTPool := TMTPool.Create(MaxThreadCount);
   try
+    best := 0;
+    iteration := 0;
     repeat
-      prevFSum := max(fSum, prevFSum);
-      Inc(iteration);
+      prevBest := best;
 
       MTPool.DoLocalProc(@DoPal, 0, Length(FKeyFrames) * FPaletteCountSetting - 1);
 
-      fSum := 0;
+      best := 0;
+      bestKFIdx := -1;
+      bestPalIdx := -1;
+      bestColIdx1 := -1;
+      bestColIdx2 := -1;
       for kfIdx := 0 to High(FKeyFrames) do
         for palIdx := 0 to FPaletteCountSetting - 1 do
-        begin
-          fSum += f[kfIdx * FPaletteCountSetting + palIdx];
+          if Bests[kfIdx, palIdx] > best then
+          begin
+            best := Bests[kfIdx, palIdx];
+            bestKFIdx := kfIdx;
+            bestPalIdx := palIdx;
+            bestColIdx1 := BestsColIdx1[kfIdx, palIdx];
+            bestColIdx2 := BestsColIdx2[kfIdx, palIdx];
+          end;
 
-          for colIdx := 0 to FPaletteSize - 1 do
-            FKeyFrames[kfIdx].Palettes[palIdx].PaletteRGB[colIdx] := NewPal[kfIdx, palIdx, colIdx];
-        end;
-      fSum /= Length(FKeyFrames) * FPaletteCountSetting;
+      if (best > prevBest) and (bestPalIdx >= 0) and (bestColIdx1 >= 0) and (bestColIdx2 >= 0) then
+        Exchange(FKeyFrames[bestKFIdx].Palettes[bestPalIdx].PaletteRGB[bestColIdx1], FKeyFrames[bestKFIdx].Palettes[bestPalIdx].PaletteRGB[bestColIdx2]);
 
-      //WriteLn(iteration:4,fSum:16:3);
+      Inc(iteration);
 
-    until fSum <= prevFSum;
+      //WriteLn(iteration:6, bestPalIdx:6, bestColIdx1:4, bestColIdx2:4, best:12:0);
+
+    until best <= prevBest;
   finally
     MTPool.Free;
   end;
