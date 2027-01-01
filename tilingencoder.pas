@@ -316,10 +316,6 @@ type
     LoadFromImageFinishedEvent: THandle;
 
     FrameTiles: PTileDynArray;
-    FrameTilesRefCount: Integer;
-    FrameTilesEvent: THandle;
-    FrameTilesLock: TSpinlock;
-    CompressedFrameTiles: TMemoryStream;
 
     IntraReducedTiles: PTileDynArray;
     IntraReducedTileIndexes: TIntegerDynArray2;
@@ -1207,7 +1203,7 @@ begin
     end;
     Assert(YakmoDSIdx = DSLen - 1);
 
-    Yakmo := yakmo_create(Encoder.PaletteCountSetting, 1, cYakmoMaxIterations, 1, 0, 0, 1);
+    Yakmo := yakmo_create(Encoder.PaletteCountSetting, 1, cYakmoMaxIterations, 1, 0, 0, 0);
     try
       yakmo_load_train_data(Yakmo, DSLen, cTileDCTSize, PPDouble(@YakmoDataset[0]));
       yakmo_train_on_data(Yakmo, @YakmoClusters[0]);
@@ -1715,11 +1711,8 @@ begin
   Encoder := AParent;
   Index := AIndex;
 
-  FrameTilesEvent := CreateEvent(nil, True, False, nil);
-  CompressedFrameTiles := TMemoryStream.Create;
   InterframeCorrelationEvent := CreateEvent(nil, True, False, nil);
   LoadFromImageFinishedEvent := CreateEvent(nil, True, False, nil);
-  SpinLeave(@FrameTilesLock);
 
   SetLength(TileMap, Encoder.FTileMapHeight, Encoder.FTileMapWidth);
   for sy := 0 to Encoder.FTileMapHeight - 1 do
@@ -1731,8 +1724,6 @@ destructor TFrame.Destroy;
 begin
   CloseHandle(LoadFromImageFinishedEvent);
   CloseHandle(InterframeCorrelationEvent);
-  CompressedFrameTiles.Free;
-  CloseHandle(FrameTilesEvent);
 
   if Assigned(IntraReducedTiles) then
     TTile.Array1DDispose(IntraReducedTiles);
@@ -1741,76 +1732,15 @@ begin
 end;
 
 procedure TFrame.CompressFrameTiles;
-var
-  CompStream: Tcompressionstream;
 begin
-  CompressedFrameTiles.Clear;
-  CompStream := Tcompressionstream.create(Tcompressionlevel.cldefault, CompressedFrameTiles, True);
-  try
-    CompStream.WriteBuffer(FrameTiles[0]^, Length(TileMap) * Length(TileMap[0]) * CFrameTileSize);
-    CompStream.flush;
-  finally
-    CompStream.Free;
-  end;
-
-  Assert(CompressedFrameTiles.Size > 0);
-
-  // now that FrameTiles are compressed, dispose them
-
-  TTile.Array1DDispose(FrameTiles);
 end;
 
 procedure TFrame.AcquireFrameTiles;
-var
-  CompStream: Tdecompressionstream;
-  ftrc: Integer;
 begin
-  SpinEnter(@FrameTilesLock);
-  try
-    Inc(FrameTilesRefCount);
-    ftrc := FrameTilesRefCount;
-  finally
-    SpinLeave(@FrameTilesLock);
-  end;
-
-  if ftrc = 1 then
-  begin
-    Assert(CompressedFrameTiles.Size > 0);
-
-    CompressedFrameTiles.Position := 0;
-    FrameTiles := TTile.Array1DNew(Length(TileMap) * Length(TileMap[0]), CFrameTilesHaveRGBPixels, CFrameTilesHavePalPixels);
-
-    CompStream := Tdecompressionstream.create(CompressedFrameTiles, True);
-    try
-      CompStream.ReadBuffer(FrameTiles[0]^, Length(TileMap) * Length(TileMap[0]) * CFrameTileSize);
-    finally
-      CompStream.Free;
-    end;
-
-    // signal other threads decompression is done
-    SetEvent(FrameTilesEvent);
-  end
-  else
-  begin
-    WaitForSingleObject(FrameTilesEvent, INFINITE);
-  end;
 end;
 
 procedure TFrame.ReleaseFrameTiles;
 begin
-  SpinEnter(@FrameTilesLock);
-  try
-    Dec(FrameTilesRefCount);
-    if FrameTilesRefCount <= 0 then
-    begin
-      Assert(FrameTilesRefCount = 0);
-      TTile.Array1DDispose(FrameTiles);
-
-      ResetEvent(FrameTilesEvent);
-    end;
-  finally
-    SpinLeave(@FrameTilesLock);
-  end;
 end;
 
 function TFrame.GetUsedTileCount: Integer;
