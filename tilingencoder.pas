@@ -2317,6 +2317,8 @@ begin
     SetLength(YakmoClusters, DSLen);
     SetLength(YakmoCentroids, nbTiles, TParallelMiniBatchKMeans.CDCTVectorSize);
 
+    Write('KF: ', Index:8, ' TileCount: ', ATargetTileCount:8, ' ');
+
     Yakmo := yakmo_create(nbTiles, 1, cYakmoMaxIterations, 1, 0, 0, 1);
     try
       yakmo_set_num_threads(Encoder.MaxThreadCount);
@@ -2379,7 +2381,6 @@ begin
         Inc(iDS);
       end;
 
-    WriteLn('KF: ', Index:8, ', TileCount: ', Length(IntraReducedTiles):8, ' /', ATargetTileCount:8);
   finally
     ReleaseFrameTiles;
   end;
@@ -2777,12 +2778,11 @@ var
   GRData: PGRPSNRData absolute Data;
   frmIdx, sy, sx, yx, kfffUPCSum, kfNewUTC, kfIdx: Integer;
   isKFFF: Boolean;
-  meanErr: UInt64;
-  KFFFFactor: Double;
+  KFFFFactor, psnr, psnrAcc: Double;
   Frame: TFrame;
   TMI: PTileMapItem;
 begin
-  meanErr := 0;
+  psnrAcc := 0;
   GRData^.MeanPSNR := 0.0;
   GRData^.GlobalUnpredictedTileCount := 0;
   FillDWord(GRData^.KFFFUnpredictedTileCount[0], Length(FKeyFrames), 0);
@@ -2801,14 +2801,17 @@ begin
 
         // trim high (unfit) Errors
 
-        if TMI^.Error < PSNRToEuclidean(Max(0.0, x - Frame.PSNRPenalties[yx])) then
+        psnr := EuclideanToPSNR(TMI^.Error);
+
+        if psnr > x - Frame.PSNRPenalties[yx] then
         begin
           TMI^.IsPredicted := True;
-          meanErr += TMI^.Error;
+          psnrAcc += psnr;
         end
         else
         begin
           TMI^.IsPredicted := False;
+          psnrAcc += cBestPSNR;
           Inc(GRData^.GlobalUnpredictedTileCount);
           Inc(GRData^.KFFFUnpredictedTileCount[kfIdx], Ord(isKFFF));
         end;
@@ -2817,8 +2820,7 @@ begin
       end;
   end;
 
-  meanErr := iDivDef(meanErr, Length(FFrames) * FTileMapSize - GRData^.GlobalUnpredictedTileCount, 0);
-  GRData^.MeanPSNR := EuclideanToPSNR(meanErr);
+  GRData^.MeanPSNR := DivDef(psnrAcc, Length(FFrames) * FTileMapSize, 0);
 
   kfffUPCSum := SumInt(GRData^.KFFFUnpredictedTileCount);
 
