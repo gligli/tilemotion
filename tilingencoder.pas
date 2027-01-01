@@ -2308,7 +2308,7 @@ var
   var
     sx, sy, dsIdx: Integer;
     err: Cardinal;
-    iIsPal: Boolean;
+    HMirrror, VMirrror, iIsPal: Boolean;
 
     FrameTile: PTile;
     TMI: PTileMapItem;
@@ -2322,23 +2322,25 @@ var
 
     FrameTile := FrameTiles[AIndex];
 
-    for iIsPal := False to True do
-    begin
-      Encoder.ConvertToCpnPixels(FrameTile^, iIsPal, False, FrameTile^.VMirror_Initial, FrameTile^.HMirror_Initial, PKeyFrame.Palettes[FrameTile^.PalIdx].PaletteRGB, CpnPixels);
-      Encoder.ComputeCpnPixelsPsyVisFeatures(CpnPixels, pvsPSNRHVS, cColorCpns, @FTDCT[0]);
+    for VMirrror := False to True do
+      for HMirrror := False to True do
+        for iIsPal := False to True do
+        begin
+          Encoder.ConvertToCpnPixels(FrameTile^, iIsPal, False, FrameTile^.VMirror_Initial xor VMirrror, FrameTile^.HMirror_Initial xor HMirrror, PKeyFrame.Palettes[FrameTile^.PalIdx].PaletteRGB, CpnPixels);
+          Encoder.ComputeCpnPixelsPsyVisFeatures(CpnPixels, pvsPSNRHVS, cColorCpns, @FTDCT[0]);
 
-      dsIdx := ann_kdtree_short_search(DS^.ANN, @FTDCT[0], 0, @err);
+          dsIdx := ann_kdtree_short_search(DS^.ANN, @FTDCT[0], 0, @err);
 
-      if InRange(dsIdx, 0, DS^.KNNSize - 1) and (err <= TMI^.Error) then
-      begin
-      	TMI^.TileIdx := (dsIdx shr 2) div Encoder.PaletteCount;
-      	TMI^.PalIdx := (dsIdx shr 2) mod Encoder.PaletteCount;
-      	TMI^.VMirror := (dsIdx and 2) <> 0;
-      	TMI^.HMirror := (dsIdx and 1) <> 0;
-      	TMI^.Error := err;
-      	TMI^.IsPredicted := False;
-      end;
-    end;
+          if InRange(dsIdx, 0, DS^.KNNSize - 1) and (err <= TMI^.Error) then
+          begin
+      	    TMI^.TileIdx := dsIdx div Encoder.PaletteCount;
+      	    TMI^.PalIdx := dsIdx mod Encoder.PaletteCount;
+      	    TMI^.VMirror := VMirrror;
+      	    TMI^.HMirror := HMirrror;
+      	    TMI^.Error := err;
+      	    TMI^.IsPredicted := False;
+          end;
+        end;
   end;
 
 begin
@@ -3068,49 +3070,52 @@ begin
 
   ProgressRedraw(1, 'PrepareReconstruct', esReconstruct);
 
-  for kfIdx := 0 to High(FKeyFrames) do
-  begin
-    PrepareReconstruct(kfIdx);
-    MTPool := TMTPool.Create(MaxThreadCount);
-    FrameBuffer := TFrameBuffer.Create(FMotionPredictMaxBufferedFrames + 1, FScreenHeight, FScreenWidth);
-    DCTBuffer := TDCTBuffer.Create(FMotionPredictMaxBufferedFrames, PaletteCount, (FScreenHeight - cTileWidth + 1) * (FScreenWidth - cTileWidth + 1));
-    try
-      for frmIdx := FKeyFrames[kfIdx].StartFrame to FKeyFrames[kfIdx].EndFrame do
-      begin
-        Frame := FFrames[frmIdx];
+  MTPool := TMTPool.Create(MaxThreadCount);
+  FrameBuffer := TFrameBuffer.Create(FMotionPredictMaxBufferedFrames + 1, FScreenHeight, FScreenWidth);
+  DCTBuffer := TDCTBuffer.Create(FMotionPredictMaxBufferedFrames, PaletteCount, (FScreenHeight - cTileWidth + 1) * (FScreenWidth - cTileWidth + 1));
+  try
+    for kfIdx := 0 to High(FKeyFrames) do
+    begin
+      PrepareReconstruct(kfIdx);
+      try
+        for frmIdx := FKeyFrames[kfIdx].StartFrame to FKeyFrames[kfIdx].EndFrame do
+        begin
+          Frame := FFrames[frmIdx];
 
-        isKFFF := Frame.Index = Frame.PKeyFrame.StartFrame;
-        frmRelIdx := Frame.Index - Frame.PKeyFrame.StartFrame;
+          isKFFF := Frame.Index = Frame.PKeyFrame.StartFrame;
+          frmRelIdx := Frame.Index - Frame.PKeyFrame.StartFrame;
 
-        Frame.AcquireFrameTiles;
-        try
-          Frame.ResetTileMap(True, True);
+          Frame.AcquireFrameTiles;
+          try
+            Frame.ResetTileMap(True, True);
 
-          Frame.Reconstruct(MTPool);
+            Frame.Reconstruct(MTPool);
 
-          if not isKFFF then
-            for iBuf := Min(FMotionPredictMaxBufferedFrames, frmRelIdx) downto 1 do
-              Frame.Predict(MTPool, FMotionPredictRadius, iBuf, DCTBuffer, FrameBuffer);
+            if not isKFFF then
+              for iBuf := Min(FMotionPredictMaxBufferedFrames, frmRelIdx) downto 1 do
+                Frame.Predict(MTPool, FMotionPredictRadius, iBuf, DCTBuffer, FrameBuffer);
 
-          Frame.PredictedBlit(MTPool, FrameBuffer);
-          Frame.PrepareDCTs(MTPool, DCTBuffer.GetBuffer, FrameBuffer.GetBuffer);
-        finally
-          Frame.ReleaseFrameTiles;
+            Frame.PredictedBlit(MTPool, FrameBuffer);
+            Frame.PrepareDCTs(MTPool, DCTBuffer.GetBuffer, FrameBuffer.GetBuffer);
+          finally
+            Frame.ReleaseFrameTiles;
+          end;
+
+          DCTBuffer.AdvanceFrame;
+          FrameBuffer.AdvanceFrame;
+
+          Frame.PKeyFrame.LogPSNR;
+
+          Write(frmIdx + 1:8, ' / ', Length(FFrames):8, #13);
         end;
-
-        DCTBuffer.AdvanceFrame;
-        FrameBuffer.AdvanceFrame;
-
-        Frame.PKeyFrame.LogPSNR;
-
-        Write(frmIdx + 1:8, ' / ', Length(FFrames):8, #13);
+      finally
+        FinishReconstruct;
       end;
-    finally
-      DCTBuffer.Free;
-      FrameBuffer.Free;
-      MTPool.Free;
-      FinishReconstruct;
     end;
+  finally
+    DCTBuffer.Free;
+    FrameBuffer.Free;
+    MTPool.Free;
   end;
 
   ProgressRedraw(2, 'Reconstruct', esReconstruct);
@@ -5560,7 +5565,6 @@ var
   procedure DoPsyV(AIndex: PtrInt; AData: Pointer);
   var
     palIdx, dsIdx: Integer;
-    HMirror, VMirror: Boolean;
     T: PTile;
     CpnPixels: TCpnPixels;
     pal: TIntegerDynArray;
@@ -5568,19 +5572,15 @@ var
     T := Tiles[AIndex];
     Assert(T^.Active);
 
-    dsIdx := AIndex * PaletteCount * 4 {H/V mirrors};
+    dsIdx := AIndex * PaletteCount;
 
     for palIdx := 0 to PaletteCount - 1 do
     begin
       pal := FKeyFrames[AKFIdx].Palettes[palIdx].PaletteRGB;
 
-      for VMirror := False to True do
-        for HMirror := False to True do
-        begin
-          ConvertToCpnPixels(T^, True, False, VMirror, HMirror, pal, CpnPixels);
-          ComputeCpnPixelsPsyVisFeatures(CpnPixels, pvsPSNRHVS, cColorCpns, DS^.DatasetPtrs[dsIdx]);
-          Inc(dsIdx);
-        end;
+      ConvertToCpnPixels(T^, True, False, False, False, pal, CpnPixels);
+      ComputeCpnPixelsPsyVisFeatures(CpnPixels, pvsPSNRHVS, cColorCpns, DS^.DatasetPtrs[dsIdx]);
+      Inc(dsIdx);
     end;
   end;
 
@@ -5593,7 +5593,7 @@ begin
   DS := New(PTilingDataset);
   FillChar(DS^, SizeOf(TTilingDataset), 0);
 
-  DS^.KNNSize := Length(FTiles) * PaletteCount * 4 {H/V mirrors};
+  DS^.KNNSize := Length(FTiles) * PaletteCount;
   SetLength(DS^.Dataset, DS^.KNNSize * cTileDCTSize);
   SetLength(DS^.DatasetPtrs, DS^.KNNSize);
 
